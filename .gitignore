@@ -1,0 +1,22 @@
+# Build output
+target/
+
+# Council's own runtime data: rooms (chat logs, member sessions, activity,
+# per-connection Claude config) and the readable chat log
+room/
+council-chat.md
+
+# Work folders members build in are separate projects: list yours here, or in
+# .git/info/exclude to keep their names out of the repository.
+
+# Secrets and local settings. council stores only variable NAMES, never keys.
+.env
+.env.*
+.claude/settings.local.json
+
+# Editor and OS clutter
+*.swp
+*~
+.idea/
+.vscode/
+.DS_Store

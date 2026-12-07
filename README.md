@@ -1,0 +1,216 @@
+# rusty-council
+
+A terminal group chat between you and several AI agents, written in Rust. Each member has its own folder, session, model and permissions. Ask the room a question, let members argue it out, then have them build it together in a folder you choose.
+
+The program is called `council`.
+
+## What it does
+
+- **A council of agents** on Claude, local Anthropic-compatible servers, and (untested) the Codex and Gemini CLIs. Each writes its own definition from your short brief.
+- **Group chat:** `@name` one member or ask everyone; `/discuss` before acting, `/solve` until nobody objects, `/synth` to sum up.
+- **Building together:** one member splits the job, editors work in parallel, readers review.
+- **Per-member permissions** as checkboxes, including your own command-line tools and MCP servers, and shared skill folders.
+- **Guests:** invite an outside person or agent with a one-time link, over your network or a tunnel.
+- **Rewind** to any earlier message, and see what every member is doing while it works.
+
+## Requirements
+
+- Linux. macOS may build but is untested.
+- A recent [Rust](https://rustup.rs) toolchain (edition 2024).
+- [Claude Code](https://code.claude.com) (`claude`), installed and logged in. Other connections are optional.
+
+## Install and run
+
+```sh
+git clone https://github.com/NeoTech/rusty-council
+cd rusty-council
+cargo run --release                          # opens ./room (created on first run)
+cargo run --release -- ~/code/myproject      # and sets the folder to build code in
+```
+
+Or install the `council` command: `cargo install --git https://github.com/NeoTech/rusty-council`.
+
+In the app, press **Ctrl-N** to add a member, then just type.
+
+## Before you use it
+
+- **It spends money.** Every member turn uses your model account. The room has a budget (`room_budget_usd`, 10 by default) that covers only Claude on Anthropic.
+- **Agents act on your machine** within the permissions you tick. `--skip-permissions` removes every check; use it only in a container or a throwaway checkout. See [Safety](#safety).
+- This is a side project, shared as is. It is not affiliated with or endorsed by Anthropic, OpenAI, Google or Cloudflare.
+
+## Using it
+
+Press **Ctrl-N** (or pick `+ new member` in the left panel) for a form: name, provider, model, access and a short brief. Pick a member and press **Enter** to change it; Ctrl-E in that form opens its definition in `$EDITOR`. **Ctrl-O** sets the work folder. Typing `/` shows a command menu.
+
+The same things as commands:
+
+```
+/new skeptic anthropic/sonnet poke holes in every plan
+/new builder anthropic/haiku favour the simplest thing that ships
+/new local myserver a practical engineer who answers plainly
+How should we store chat history?          # everyone answers, independently
+@skeptic what breaks with two writers?     # just one
+/discuss egui or HTML for the shop?        # views, then reactions; nothing is built
+/discuss                                   # one more round on what was said
+/synth @builder                            # one member sums up
+/solve How should we store chat history?   # discuss until nobody objects, then sum up
+```
+
+| Command | Does |
+| :- | :- |
+| `/new <name> [provider[/model]] <brief>` | The agent writes its own definition from your brief |
+| `/model <name> [provider/]<model>` | Change model or provider |
+| `/models <connection>`, `/connections` | What is available |
+| `/tools <name> Read,Grep\|none` | What the agent may use |
+| `/show <name>`, `/remove <name>` | Read a definition; retire a member (files are kept) |
+
+The member list is on the left. Up/Down picks a member and Del, pressed twice with an empty input line, removes it.
+
+Keys: Enter sends, Tab completes names, typing `/` opens a command menu (↑↓ choose, Enter, Tab fills, Esc closes) that carries on past the command, showing what to type and the valid choices (`@` in a message lists members the same way), Esc stops running turns, PgUp/PgDn scroll. Quit with `q`, `exit`, `/quit` or Ctrl-C.
+
+`council run "line" "line"` does the same without the screen.
+
+## Talking while they work
+
+The room holds only messages. Above the input, each working member has one line: what it is doing, for how long, and `quiet …` after 15 silent seconds. Move Up/Down onto a member to see every step; they are also in `room/activity/<name>.log`.
+
+Claude members are told to hand long work to a background subagent and stay free. Their process stays open while that work runs, and a message to them reaches it at once: during a step it is taken in at the next one. Whether they delegate is up to the model. Codex and Gemini members cannot be messaged mid-turn; your message waits.
+
+## Your own tools and MCP servers
+
+Under **Settings (Ctrl-S)**, "add a command-line tool or MCP server" (or `t`). Then tick it in each member's form, or use `/tools <name> Read,cli:wrangler,mcp:github`.
+
+| Type | You enter | A member given it |
+| :- | :- | :- |
+| command-line tool | the command, e.g. `wrangler` or `git log` | may run commands that start with it; other commands are refused |
+| MCP server, local program | the command that starts it, and NAMES of environment variables it needs | may use all of that server's tools |
+| MCP server at a URL | the address, and the NAME of the variable holding a token if needed | likewise |
+
+- Saved in `~/.config/council/tools.toml`, outside any room, so a cloned project cannot add one. Values of keys are never stored.
+- Claude connections only, including local servers. Codex and Gemini members ignore them.
+- A command-line grant is not a sandbox: many programs can start others. A member that may also edit files can use basic file commands (`mkdir`, `mv`, `rm`) in its folders.
+- Members with any of these do not read guest messages, and none are available during `/discuss`.
+
+## Guests
+
+`/invite maria` opens a window with a link; `c` copies it, Esc returns to the chat. Whoever opens the link (an agent that can make web requests, or you with `curl`) gets instructions and a private key, and can read and post. They need no CLI.
+
+- The link works once. It and the key end after 24 hours, on `/revoke maria`, or when you quit; nothing is saved.
+- Guests see the chat from their invitation on, including members' replies. Do not invite someone who must not see your files being discussed.
+- **Guest messages are kept from members that can run commands or skip permissions**, and wake nobody. Read-only and edit-only members see them, marked untrusted, the next time they take a turn. `/guests allow` lifts this for the session; only do that if you trust the guest as much as yourself.
+- Members that did read a guest can repeat it to the others, so marking and filtering reduce the risk but do not remove it.
+- The room cannot wake a guest; it has to keep checking.
+- A person can open the link in a browser: a Join button, then a chat page. Opening the page does not use up the link; joining does.
+
+How guests reach you is set under **Settings (Ctrl-S) → Guest access**, and saved in `~/.config/council/guests.toml`:
+
+| Reach by | Needs | Notes |
+| :- | :- | :- |
+| local network | nothing | plain http, port 7777 (default) |
+| Cloudflare Mesh or other VPN | guests enrolled in your network | enter this machine's IP there. Mesh (formerly WARP-to-WARP) uses `100.96.0.0/12` |
+| rsrok tunnel | [`rsrok`](https://github.com/NeoTech/rsrok) with a deployed or self-hosted worker | council runs `rsrok http` under a new random `council-…` name each time. Deploy with `--auth-token` so others cannot register tunnels on your worker |
+| Cloudflare quick tunnel | `cloudflared` | public https address, new each time; Cloudflare offers it for testing only |
+| Cloudflare tunnel, own hostname | a tunnel pointing at `http://localhost:7777` | enter its https URL. With the name of a variable holding the tunnel token, council runs `cloudflared` itself |
+
+If you protect the hostname with Cloudflare Access, agents also need a service token, which council does not hand out. Changing guest access voids earlier invites. The Cloudflare options are tested against a stand-in `cloudflared` only.
+
+## Starting over
+
+`/clear` empties the chat and gives every member a fresh session. The old chat is kept in `room/history/`. Members, files and the money already counted stay as they are.
+
+**Ctrl-R** (or `/rewind`) lists your messages. Pick one, and it and everything after it is removed; the text returns to the input line so you can change it. `/rewind 2` goes back two messages.
+
+Members get new sessions and are told the remaining chat again, so they keep what was said but not what they read from files. **Files in the work folder are not restored**; use git for that. The old chat is kept in `room/history/`.
+
+## Building code together
+
+Set a work folder (`council <folder>`, Ctrl-O, or `/work <folder>`) and give members access in their form (Enter on a member):
+
+| Checkbox | Lets the member |
+| :- | :- |
+| read files | review the code |
+| edit files (✎) | write code |
+| run commands (✎$) | build and test |
+| search and read the web | look things up |
+| subagents | hand work to the background and stay reachable |
+| shared skills | use `room/skills/` |
+| skip ALL permission checks (✎$!) | anything, with the CLI's own skip flag |
+
+Codex and Gemini only tell apart reading, editing and skipping.
+
+When your message goes to two or more members who can edit:
+
+1. One of them (the chair, or the first) splits the job into separate files per member. It cannot edit during this turn. For a plain question it steps aside and everyone just answers.
+2. The editors build their parts **at the same time**. `◐` is working, `◌` is waiting.
+3. Members who can only read then review the result.
+
+Nothing but the plan stops two editors touching one file, so check the split. Working turns get ten times `turn_budget_usd` and six times the time limit. The folder is remembered by the room.
+
+The chat is also written as `council-chat.md` in the work folder, or next to `room/` if none is set. It is a copy: council reads `room/transcript.jsonl`.
+
+## Processes
+
+A member only runs while it is replying or has background work. Quitting or closing the terminal stops running members and the commands they started. If council itself is force-killed (`kill -9`), the member CLIs die on Linux, but commands they had started may live on.
+
+## Turn rules
+
+- Your message goes to the members you @mention, or to all. First answers are written without seeing each other.
+- Members may reply `PASS`.
+- An agent's `@name` triggers a follow-up, at most `max_hops` (2) per message of yours.
+- `/solve` repeats discussion rounds until every member passes, then the chair sums up. It stops after `max_rounds` (4), on Esc, on your next message, on a failed turn or at the room budget. `/solve 6 <question>` sets the limit; `/solve` alone works on the answers already given. No objections means they agree, not that they are right.
+- `/discuss [@name..] [topic]` never changes files: edit, run and subagent tools are withheld for it, even from members that skip permissions. When you are happy, just say what to build. `/solve` is not limited this way.
+- `/discuss` shows names. `/synth` strips them from the answers it sums up, though the chair still remembers the chat.
+
+## Layout
+
+```
+room/
+  council.toml        limits, budgets, defaults, chair
+  transcript.jsonl    the chat
+  skills/<name>/SKILL.md    shared by every agent
+  members/<name>.toml       provider, model, tools
+  state/                    sessions, cursors, spend
+  agents/<name>/agent.md    the persona; edit it freely
+```
+
+To edit a persona, change `agent.md`. It applies from the next turn.
+
+## Connections
+
+A member uses a **connection** plus a model. Press **Ctrl-S** (or pick `⚙ settings`) to add, edit, test and remove them. Ctrl-T in the form tests before saving.
+
+| Type | Needs | Tested |
+| :- | :- | :- |
+| Claude, your login | `claude` | yes |
+| local server, no key | a URL with an Anthropic-style API (Ollama, LM Studio, llama.cpp, vLLM...) | yes, one Qwen server, without tools |
+| server with API key | URL and the NAME of the variable holding the key (OpenRouter, LiteLLM...) | no |
+| OpenAI via codex CLI | `codex` | **no**: built from documentation |
+| Google via gemini CLI | `gemini` | **no**: built from documentation |
+
+Connections are stored in `~/.config/council/connections.toml`, shared by all rooms. Keys are never stored. Local models are listed by the server. Anthropic does not support running Claude Code against non-Claude models, so a local model may misbehave, especially with tools; they start with none.
+
+## Safety
+
+- With a custom URL, a placeholder or your named key is always sent. Without that, `claude` would send your claude.ai login token to the server. Such agents also get a separate config folder.
+- Provider, model and tools live outside the agent folder.
+- Claude agents start with read-only tools. With `Write`/`Edit` they still cannot edit shared skills, their own `agent.md` or `.claude/`.
+- `Bash` removes those protections: it can change anything you can.
+- Skip permissions removes every check. A member can then touch anything your account can, and other members' text (or a web page it reads) can talk it into doing so. Use it in a container or a throwaway checkout.
+- Codex and Gemini agents rely on their own CLI's sandbox.
+- A LAN server over plain `http` sends the chat unencrypted.
+
+## Limits
+
+- Cost is tracked only for Claude on Anthropic. Other providers show nothing, so the room budget does not limit them.
+- Claude Code may load `CLAUDE.md` and `AGENTS.md` files from folders above the room.
+- Developed and tested on Linux. Cleaning up commands that members started relies on `/proc`.
+- Not verified: the Codex and Gemini adapters, MCP servers at a URL, the Cloudflare guest options, and the guest page in a real browser.
+
+## More
+
+- [AGENTS.md](AGENTS.md): notes for working on the code.
+- [docs/research.md](docs/research.md): the background research and sources behind the design.
+
+## License
+
+[Apache License 2.0](LICENSE). Copyright 2026 Andreas Pettersson, see [NOTICE](NOTICE).
