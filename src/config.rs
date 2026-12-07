@@ -127,10 +127,7 @@ kind = "gemini"
 
 /// Outside every room, so neither an agent nor a cloned project can add one.
 pub fn connections_path() -> Result<PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".config"),
-    };
+    let base = crate::os::config_home().context("no home folder is set")?;
     Ok(base.join("council").join("connections.toml"))
 }
 
@@ -166,7 +163,7 @@ impl Room {
         for sub in ["agents", "members", "state"] {
             fs::create_dir_all(dir.join(sub))?;
         }
-        let root = dir.canonicalize()?;
+        let root = crate::os::canonical(dir)?;
         let file = connections_path()?;
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
@@ -211,14 +208,14 @@ impl Room {
             }
             return Ok(None);
         }
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = crate::os::home().map(|h| h.display().to_string()).unwrap_or_default();
         let path = match input.strip_prefix('~') {
             Some(rest) => PathBuf::from(format!("{home}{rest}")),
             None => PathBuf::from(input),
         };
         fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
-        let path = path.canonicalize()?;
-        if Path::new(&home).starts_with(&path) {
+        let path = crate::os::canonical(&path)?;
+        if !home.is_empty() && Path::new(&home).starts_with(&path) {
             bail!("pick a project folder, not your home folder or one above it");
         }
         // The room may sit inside the work folder (it is protected from edits),
@@ -286,7 +283,7 @@ impl Room {
             fs::create_dir_all(dir.join(sub))?;
             let link = dir.join(sub).join("skills");
             if fs::symlink_metadata(&link).is_err() {
-                std::os::unix::fs::symlink(&target, &link)?;
+                crate::os::link_dir(&target, &link)?;
             }
         }
         Ok(dir)

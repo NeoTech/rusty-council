@@ -5,7 +5,6 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -151,9 +150,7 @@ impl Drop for Server {
 /// 192 random bits from the operating system.
 pub fn secret() -> Result<String> {
     let mut bytes = [0u8; 24];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .context("cannot read random bytes")?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("cannot get random bytes: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -198,15 +195,8 @@ fn tunnel_program(mut command: Command, expect: bool) -> Result<(Child, Announce
     if crate::providers::which(&program).is_none() {
         bail!("{program} is not installed");
     }
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    #[cfg(target_os = "linux")]
-    // SAFETY: prctl is async-signal-safe; the main thread spawns and outlives it.
-    unsafe {
-        command.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            Ok(())
-        });
-    }
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::os::own_group(&mut command);
     let mut child = command.spawn().with_context(|| format!("could not start {program}"))?;
     let (lines_tx, lines) = channel::<String>();
     let outputs: [Option<Box<dyn Read + Send>>; 2] = [
@@ -278,14 +268,14 @@ pub fn serve(access: &Access) -> Result<Server> {
     match access.mode {
         Mode::Lan | Mode::Private => {}
         Mode::QuickTunnel => {
-            let mut command = Command::new("cloudflared");
+            let mut command = crate::os::command("cloudflared");
             command.args(["tunnel", "--no-autoupdate", "--url", &local]);
             let (child, rx) = tunnel_program(command, true)?;
             (base, announced, tunnel) = (None, Some(rx), Some(child));
         }
         Mode::Rsrok => {
             let program = if access.program.is_empty() { "rsrok" } else { &access.program };
-            let mut command = Command::new(program);
+            let mut command = crate::os::command(program);
             // A fresh name each time: unguessable, and it cannot collide with
             // another tunnel on the same worker.
             let name = format!("council-{}", &secret()?[..12]);
@@ -304,7 +294,7 @@ pub fn serve(access: &Access) -> Result<Server> {
             if !access.token_env.is_empty() {
                 let token = std::env::var(&access.token_env)
                     .with_context(|| format!("set ${} to the tunnel token", access.token_env))?;
-                let mut command = Command::new("cloudflared");
+                let mut command = crate::os::command("cloudflared");
                 // In the environment, not on the command line where others could read it.
                 command.args(["tunnel", "--no-autoupdate", "run"]).env("TUNNEL_TOKEN", token);
                 let (child, rx) = tunnel_program(command, false)?;

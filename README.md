@@ -15,11 +15,20 @@ The program is called `council`.
 
 ## Requirements
 
-- Linux. macOS may build but is untested.
-- A recent [Rust](https://rustup.rs) toolchain (edition 2024).
+- Linux, macOS or Windows. Used in practice on Linux; the others are built and unit-tested in CI only.
+- To build from source, a recent [Rust](https://rustup.rs) toolchain.
 - [Claude Code](https://code.claude.com) (`claude`), installed and logged in. Other connections are optional.
 
-## Install and run
+## Install
+
+Download the binary for your system from the [latest release](https://github.com/NeoTech/rusty-council/releases/latest): `council-linux-x64`, `council-linux-arm64`, `council-macos-x64`, `council-macos-arm64` or `council-windows-x64.exe`. Rename it to `council`, put it on your `PATH`, and on Linux or macOS `chmod +x` it.
+
+- **macOS:** the binaries are not signed. Clear the download flag with `xattr -d com.apple.quarantine council`.
+- **Windows:** install [Git for Windows](https://git-scm.com/downloads/win), which `claude` uses to run commands. Run council in Windows Terminal or PowerShell; in Git Bash's own window use `winpty council`.
+
+**Updating:** `council update` replaces the program with the latest release (`council update --check` only looks, as does `/update` in the chat). Nothing is checked unless you ask.
+
+## Build and run from source
 
 ```sh
 git clone https://github.com/NeoTech/rusty-council
@@ -203,7 +212,7 @@ Connections are stored in `~/.config/council/connections.toml`, shared by all ro
 
 - Cost is tracked only for Claude on Anthropic. Other providers show nothing, so the room budget does not limit them.
 - Claude Code may load `CLAUDE.md` and `AGENTS.md` files from folders above the room.
-- Developed and tested on Linux. Cleaning up commands that members started relies on `/proc`.
+- Used in practice on Linux only. On Windows, stopping a member ends its processes at once, without asking them to finish first.
 - Not verified: the Codex and Gemini adapters, MCP servers at a URL, the Cloudflare guest options, and the guest page in a real browser.
 
 ## More

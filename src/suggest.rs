@@ -1,7 +1,7 @@
 //! What the popup above the input offers: commands, then what each one expects.
 
 /// Commands in menu order: Enter on a bare `/` takes the first, so it is a harmless one.
-pub const COMMANDS: [(&str, &str); 19] = [
+pub const COMMANDS: [(&str, &str); 20] = [
     ("/discuss", "talk first, no changes"),
     ("/solve", "work on it until agreed"),
     ("/synth", "one member sums up"),
@@ -19,6 +19,7 @@ pub const COMMANDS: [(&str, &str); 19] = [
     ("/revoke", "remove a guest"),
     ("/rewind", "start over from an earlier message"),
     ("/clear", "start the discussion over"),
+    ("/update", "is there a newer council?"),
     ("/help", "all commands"),
     ("/quit", "leave"),
 ];
@@ -108,7 +109,7 @@ fn matching(options: Vec<(String, String)>, word: &str) -> Vec<(String, String)>
 
 fn folders(word: &str) -> Vec<(String, String)> {
     let (parent, _) = word.rsplit_once('/').map_or(("", word), |(p, n)| (&word[..p.len() + 1], n));
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::os::home().map(|h| h.display().to_string()).unwrap_or_default();
     let real = match parent.strip_prefix('~') {
         Some(rest) => format!("{home}{rest}"),
         None if parent.is_empty() => ".".to_string(),

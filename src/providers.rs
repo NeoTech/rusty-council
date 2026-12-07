@@ -6,12 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub fn which(bin: &str) -> Option<PathBuf> {
-    if bin.contains('/') {
-        return Some(PathBuf::from(bin)).filter(|p| p.is_file());
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|d| d.join(bin))
-        .find(|p| p.is_file())
+    crate::os::find(bin)
 }
 
 /// Ask a local server what it can run.

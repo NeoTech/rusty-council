@@ -18,7 +18,9 @@ council [--dir ROOM] [--skip-permissions] [WORKFOLDER]
 council run "LINE" ...    # headless: feeds input lines, prints replies
 ```
 
-Linux only in practice (`/proc`, `prctl`, Unix symlinks). Threads and channels, no async runtime.
+Used in practice on Linux only. Platform differences live in `src/os.rs`; CI (`.github/workflows/ci.yml`) builds and tests Linux, macOS and Windows. Threads and channels, no async runtime.
+
+To release: bump `version` in `Cargo.toml`, commit, push a tag `vX.Y.Z`. `release.yml` builds five binaries and `SHA256SUMS`; `council update` depends on those names (`src/update.rs`).
 
 ## Where things are
 
@@ -31,6 +33,8 @@ Linux only in practice (`/proc`, `prctl`, Unix symlinks). Threads and channels, 
 | `src/guests.rs` | invite links, the HTTP server, tunnels (rsrok, cloudflared), the browser chat page |
 | `src/tui.rs` | screen and key handling |
 | `src/form.rs`, `src/settings.rs` | pop-up forms and the settings screen |
+| `src/os.rs` | everything that differs between Linux, macOS and Windows |
+| `src/update.rs` | `council update` |
 | `src/suggest.rs` | the command and argument popup above the input |
 
 User-level config is in `~/.config/council/` (`connections.toml`, `tools.toml`, `guests.toml`). Room data is in `./room/`.

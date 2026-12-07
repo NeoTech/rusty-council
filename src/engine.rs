@@ -117,6 +117,8 @@ impl Live {
 const KEPT: usize = 500;
 
 enum Msg {
+    /// Something to show, from a background job that is not a member.
+    Notice(String),
     Event(u64, String, Event),
     Done(u64, String, Outcome),
 }
@@ -158,6 +160,7 @@ Type to talk to everyone, or @name to talk to some.
 /work <folder>           folder to build code in (empty clears)
 /rewind (Ctrl-R)         start over from an earlier message of yours
 /clear                   start the discussion over
+/update                  is there a newer council?
 /invite <name>           a link for an outside agent or person
 /guests [allow|block]    /revoke <name>
 /remove <name>           /quit (or q, exit, Ctrl-C)
@@ -501,6 +504,11 @@ impl Engine {
                 self.info(format!("{rest} can no longer read or post"));
             }
             "clear" => self.clear()?,
+            "update" => {
+                self.info("checking for a newer release...");
+                let tx = self.tx.clone();
+                thread::spawn(move || tx.send(Msg::Notice(crate::update::notice())));
+            }
             "rewind" => {
                 let back = rest.parse::<usize>().unwrap_or(1).max(1);
                 let (seq, _) = self.rewind_points().into_iter().nth(back - 1).context("nothing to rewind")?;
@@ -1203,6 +1211,7 @@ impl Engine {
         while let Ok(msg) = self.rx.try_recv() {
             changed = true;
             match msg {
+                Msg::Notice(text) => self.info(text),
                 Msg::Event(id, name, event) => self.observe(id, &name, event),
                 Msg::Done(id, name, outcome) => {
                     if self.running.get(&name).is_some_and(|r| r.id == id) {

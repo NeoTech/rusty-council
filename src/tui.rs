@@ -294,12 +294,13 @@ fn roster(engine: &Engine) -> Vec<String> {
 
 /// Run $EDITOR on a file, handing it the terminal.
 fn open_editor(terminal: &mut DefaultTerminal, path: &std::path::Path) -> Result<()> {
-    let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "nano".into());
+    let fallback = if cfg!(windows) { "notepad" } else { "nano" };
+    let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| fallback.into());
     let mut words = editor.split_whitespace();
-    let program = words.next().unwrap_or("nano");
+    let program = words.next().unwrap_or(fallback);
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
-    let status = std::process::Command::new(program).args(words).arg(path).status();
+    let status = crate::os::command(program).args(words).arg(path).status();
     *terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     status.map_err(|e| anyhow::anyhow!("could not run {program}: {e}"))?;
@@ -372,7 +373,8 @@ fn base64(data: &[u8]) -> String {
 fn copy(text: &str) -> String {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let tools: [(&str, &[&str], &str); 3] = [
+    let tools: [(&str, &[&str], &str); 4] = [
+        ("clip", &[], "SystemRoot"),
         ("wl-copy", &[], "WAYLAND_DISPLAY"),
         ("xclip", &["-selection", "clipboard"], "DISPLAY"),
         ("pbcopy", &[], "HOME"),

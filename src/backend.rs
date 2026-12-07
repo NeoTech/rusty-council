@@ -2,10 +2,10 @@
 
 use crate::config::{Kind, Provider};
 use crate::extras::{self, Extra};
+use crate::os;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -19,44 +19,12 @@ static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 pub fn kill_all() {
     let mut victims = Vec::new();
     for pid in LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        victims.extend(tree(*pid));
-        signal(&[-(*pid as i32)], libc::SIGINT);
+        victims.extend(os::tree(*pid));
+        os::interrupt(*pid);
     }
     if !victims.is_empty() {
         thread::sleep(Duration::from_millis(500));
-        signal(&victims, libc::SIGKILL);
-    }
-}
-
-/// A process and all its descendants. The CLIs start commands in process groups
-/// of their own, so signalling the CLI's group alone would leave those running.
-fn tree(root: u32) -> Vec<i32> {
-    let mut parents = Vec::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-        // "pid (name) state ppid ..." where the name may contain spaces.
-        let ppid = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse::<i32>().ok());
-        if let Some(ppid) = ppid {
-            parents.push((pid, ppid));
-        }
-    }
-    let mut found = vec![root as i32];
-    let mut next = 0;
-    while next < found.len() {
-        let parent = found[next];
-        found.extend(parents.iter().filter(|(_, p)| *p == parent).map(|(c, _)| *c));
-        next += 1;
-    }
-    // Without /proc this at least reaches the group.
-    found.push(-(root as i32));
-    found
-}
-
-fn signal(pids: &[i32], sig: libc::c_int) {
-    for pid in pids {
-        // SAFETY: plain signals to processes descended from our own children.
-        unsafe { libc::kill(*pid, sig) };
+        os::kill(&victims);
     }
 }
 
@@ -155,7 +123,7 @@ fn command(t: &Turn, new_session: &str) -> Result<Command> {
     if p.kind != Kind::Claude && exposed && (writes(&t.tools) || t.skip_permissions) {
         bail!("{} cannot edit a work folder that contains the room; move the room (--dir)", p.binary());
     }
-    let mut c = Command::new(p.binary());
+    let mut c = os::command(p.binary());
     c.current_dir(&t.dir);
     match p.kind {
         Kind::Claude => {
@@ -211,18 +179,18 @@ fn command(t: &Turn, new_session: &str) -> Result<Command> {
                 let mode = if writes(&t.tools) { "acceptEdits" } else { "dontAsk" };
                 c.args(["--permission-mode", mode, "--permission-prompts", "none"]);
             }
-            let skills = t.skills_dir.display();
-            let own = t.dir.display();
+            let skills = os::rule_path(&t.skills_dir);
+            let own = os::rule_path(&t.dir);
             let mut deny = format!(
-                "Edit(/{skills}/**),Edit(/{own}/.claude/**),Edit(/{own}/.agents/**),Edit(/{own}/agent.md)"
+                "Edit({skills}/**),Edit({own}/.claude/**),Edit({own}/.agents/**),Edit({own}/agent.md)"
             );
             c.arg("--add-dir").arg(&t.skills_dir);
             if let Some(ws) = &t.workspace {
                 // Hooks and git config run code later, outside this agent.
-                let ws_path = ws.display();
-                deny.push_str(&format!(",Edit(/{ws_path}/.git/**),Edit(/{ws_path}/.claude/**)"));
+                let ws_path = os::rule_path(ws);
+                deny.push_str(&format!(",Edit({ws_path}/.git/**),Edit({ws_path}/.claude/**)"));
                 // Member settings live in the room, which may be inside the work folder.
-                deny.push_str(&format!(",Edit(/{}/**)", t.room_dir.display()));
+                deny.push_str(&format!(",Edit({}/**)", os::rule_path(&t.room_dir)));
                 c.arg("--add-dir").arg(ws);
             }
             c.arg("--disallowedTools").arg(deny);
@@ -276,15 +244,7 @@ fn command(t: &Turn, new_session: &str) -> Result<Command> {
         }
     }
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    c.process_group(0);
-    #[cfg(target_os = "linux")]
-    // SAFETY: prctl is async-signal-safe. The spawning thread outlives the child.
-    unsafe {
-        c.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            Ok(())
-        });
-    }
+    os::own_group(&mut c);
     Ok(c)
 }
 
@@ -551,7 +511,7 @@ fn try_run(turn: &Turn, cancel: &Cancel, on_event: &mut impl FnMut(Event)) -> Re
         thread::spawn(move || {
             let start = Instant::now();
             // Set once stopping: when, and everything that has to go.
-            let mut stopping: Option<(Instant, Vec<i32>)> = None;
+            let mut stopping: Option<(Instant, Vec<i64>)> = None;
             while !done.load(Ordering::SeqCst) {
                 let since = if interactive { *heard.lock().unwrap_or_else(|e| e.into_inner()) } else { start };
                 let late = since.elapsed() > timeout;
@@ -561,17 +521,17 @@ fn try_run(turn: &Turn, cancel: &Cancel, on_event: &mut impl FnMut(Event)) -> Re
                 match &stopping {
                     None if late || cancel.cancelled() => {
                         // Listed first: orphans cannot be traced back later.
-                        let victims = tree(pid);
-                        signal(&[-(pid as i32)], libc::SIGINT);
+                        let victims = os::tree(pid);
+                        os::interrupt(pid);
                         stopping = Some((Instant::now(), victims));
                     }
-                    Some((at, victims)) if at.elapsed() > Duration::from_secs(2) => signal(victims, libc::SIGKILL),
+                    Some((at, victims)) if at.elapsed() > Duration::from_secs(2) => os::kill(victims),
                     _ => {}
                 }
                 thread::sleep(Duration::from_millis(50));
             }
             if let Some((_, victims)) = stopping {
-                signal(&victims, libc::SIGKILL);
+                os::kill(&victims);
             }
         })
     };

@@ -4,13 +4,16 @@ mod engine;
 mod extras;
 mod form;
 mod guests;
+mod os;
 mod providers;
 mod settings;
 mod suggest;
 mod tui;
+mod update;
 
 use anyhow::{Context, Result, bail};
 use engine::{Engine, EntryKind};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -18,23 +21,18 @@ use std::time::Duration;
 /// Set when the terminal closes or we are asked to exit.
 pub static QUIT: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_signal(_: libc::c_int) {
-    QUIT.store(true, Ordering::SeqCst);
-}
-
 const USAGE: &str = "\
 usage: council [options] [WORKFOLDER]       open the group chat
        council [options] run LINE..         run chat lines or /commands without the screen
+       council update [--check]             install the latest release, or only look
+       council --version
 options:
   --dir DIR            where members and history live (default ./room)
   --skip-permissions   every member runs with all permission checks off (this run only).
                        Aliases: --yolo, --dangerously-skip-permissions";
 
 fn main() -> Result<()> {
-    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: the handler only stores to an atomic.
-        unsafe { libc::signal(signal, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
-    }
+    os::on_quit(&QUIT);
     // Reading a closed terminal can spin without returning, so a normal exit
     // may never happen. This ends the process and its agents regardless.
     std::thread::spawn(|| {
@@ -56,11 +54,29 @@ fn main() -> Result<()> {
                 println!("{USAGE}");
                 return Ok(());
             }
+            "-V" | "--version" => {
+                println!("council {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "update" if work.is_none() => {
+                let only_check = match args.next().as_deref() {
+                    None => false,
+                    Some("--check") => true,
+                    Some(other) => bail!("unknown option {other}\n{USAGE}"),
+                };
+                return update::run(only_check);
+            }
             "run" => lines = Some(args.by_ref().collect::<Vec<_>>()),
             other if !other.starts_with('-') && work.is_none() => work = Some(other.to_string()),
             other => bail!("unexpected '{other}'\n{USAGE}"),
         }
     }
+    // mintty (Git Bash's own window) hands a program pipes instead of a terminal.
+    if cfg!(windows) && lines.is_none() && !std::io::stdin().is_terminal() {
+        bail!("this window is not a terminal council can draw in. Use Windows Terminal, or run: winpty council");
+    }
+    // Not for `update`, whose clean-up helper has to outlive us.
+    os::contain_children();
     let mut engine = Engine::new(config::Room::open(&dir)?)?;
     engine.skip_all = skip;
     if let Some(folder) = work {
