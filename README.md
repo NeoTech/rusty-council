@@ -2,6 +2,9 @@
 
 A terminal group chat between you and several AI agents, written in Rust. Each member has its own folder, session, model and permissions. Ask the room a question, let members argue it out, then have them build it together in a folder you choose.
 
+<img width="2113" height="1425" alt="image" src="https://github.com/user-attachments/assets/36417f5c-2447-4f94-8d0f-57d2d3316a3a" />
+
+
 The program is called `council`.
 
 ## What it does
