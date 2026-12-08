@@ -40,6 +40,36 @@ impl vt100::Callbacks for Replies {
 
 type Parser = vt100::Parser<Replies>;
 
+/// The screen library moves the cursor for `CSI row;column H` but ignores the
+/// same thing spelled with `f`, which btop and others use. This rewrites one
+/// into the other, across reads.
+#[derive(Default)]
+enum Escape {
+    #[default]
+    None,
+    Started,
+    /// Inside `CSI`; true once it is something other than plain numbers.
+    Csi(bool),
+}
+
+impl Escape {
+    fn respell(&mut self, bytes: &mut [u8]) {
+        for byte in bytes {
+            *self = match (&*self, *byte) {
+                (_, 0x1b) => Escape::Started,
+                (Escape::Started, b'[') => Escape::Csi(false),
+                (Escape::Csi(other), b'0'..=b';') => Escape::Csi(*other),
+                (Escape::Csi(_), 0x20..=0x3f) => Escape::Csi(true),
+                (Escape::Csi(false), b'f') => {
+                    *byte = b'H';
+                    Escape::None
+                }
+                _ => Escape::None,
+            };
+        }
+    }
+}
+
 fn lock(parser: &Mutex<Parser>) -> MutexGuard<'_, Parser> {
     parser.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -47,6 +77,14 @@ fn lock(parser: &Mutex<Parser>) -> MutexGuard<'_, Parser> {
 /// The smallest screen a program is given.
 fn size(rows: u16, columns: u16) -> PtySize {
     PtySize { rows: rows.max(2), cols: columns.max(10), pixel_width: 0, pixel_height: 0 }
+}
+
+/// A line for each row of the screen. The library's own text joins rows that a
+/// program wrote across, which reads as one long line.
+fn rows_of(screen: &Screen) -> String {
+    let (_, columns) = screen.size();
+    let lines: Vec<String> = screen.rows(0, columns).map(|row| row.trim_end().to_string()).collect();
+    lines.join("\n").trim_matches('\n').to_string()
 }
 
 pub struct Pane {
@@ -101,7 +139,9 @@ impl Pane {
         let (screen, changed) = (parser.clone(), dirty.clone());
         thread::spawn(move || {
             let mut buffer = [0u8; 8192];
+            let mut escape = Escape::default();
             while let Ok(n @ 1..) = reader.read(&mut buffer) {
+                escape.respell(&mut buffer[..n]);
                 lock(&screen).process(&buffer[..n]);
                 changed.store(true, Ordering::SeqCst);
             }
@@ -147,11 +187,14 @@ impl Pane {
         draw(parser.screen());
     }
 
+    /// The screen at whatever size it has.
+    pub fn peek(&self, look: impl FnOnce(&Screen)) {
+        look(lock(&self.parser).screen());
+    }
+
     /// What is on the screen now, as text.
     pub fn text(&self) -> String {
-        let text = lock(&self.parser).screen().contents();
-        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-        lines.join("\n").trim_matches('\n').to_string()
+        rows_of(lock(&self.parser).screen())
     }
 
     pub fn key(&self, key: KeyEvent) {
@@ -201,6 +244,11 @@ impl Pane {
             out.push_str(&format!("\nCursor: line {}, column {}", row + 1, column + 1));
         }
         out
+    }
+
+    /// Send what a browser's terminal typed, already encoded.
+    pub fn send(&self, input: &str) {
+        let _ = self.input.send(input.as_bytes().to_vec());
     }
 
     pub fn paste(&self, text: &str) {
@@ -331,6 +379,20 @@ fn encode(key: KeyEvent, application: bool) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn places_the_cursor_either_way_it_is_spelled() {
+        use super::{Escape, rows_of, vt100};
+        let mut parser = vt100::Parser::new(3, 10, 0);
+        let mut escape = super::Escape::default();
+        // Split inside a sequence, as reads are; the `f` in text stays.
+        for part in [&b"\x1b[2;"[..], b"3fof\x1b", b"[3;1fab\x1b[1;1Hfull-width"] {
+            let mut part = part.to_vec();
+            Escape::respell(&mut escape, &mut part);
+            parser.process(&part);
+        }
+        assert_eq!(rows_of(parser.screen()), "full-width\n  of\nab");
+    }
+
     use super::*;
 
     fn sent(code: KeyCode, held: KeyModifiers, application: bool) -> String {

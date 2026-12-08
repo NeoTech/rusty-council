@@ -189,7 +189,9 @@ Type to talk to everyone, or @name to talk to some.
 /clear                   start the discussion over
 /team [name]             add a ready-made team; /team save|design
 /update                  is there a newer council?
-/panel [name] (Ctrl-G)   a program beside the chat
+/panel [name] (Ctrl-G)   programs beside the chat; next|tile|hide|close|move|zoom
+/settings (Ctrl-S)       or /settings connection|tool|panel new|edit|remove
+/stop (Esc)              /activity <name>        /definition <name>
 /look [question]         send the panel's screen with your message
 /invite <name>           a link for an outside agent or person
 /guests [allow|block]    /revoke <name>
@@ -1155,7 +1157,7 @@ impl Engine {
         };
         // Local models start without tools; many handle tool calls badly.
         let tools = if p.local { vec![] } else { ["Read", "Grep", "Glob", "Skill", "Agent"].map(String::from).to_vec() };
-        Ok(Member { provider: provider.to_string(), model, tools, skip_permissions: false })
+        Ok(Member { provider: provider.to_string(), model, tools, skip_permissions: p.full_access() })
     }
 
     fn create(&mut self, rest: &str) -> Result<()> {
@@ -1258,6 +1260,13 @@ impl Engine {
         let (name, list) = rest.split_once(char::is_whitespace).context("usage: /tools <name> Read,Grep|none")?;
         let name = self.known(name)?;
         let mut member = self.members[&name].clone();
+        if list.trim().eq_ignore_ascii_case("all") {
+            member.skip_permissions = true;
+            self.room.save_member(&name, &member)?;
+            self.members.insert(name.clone(), member);
+            self.info(format!("{name} has every tool and no permission checks: it can do anything you can."));
+            return Ok(());
+        }
         member.tools = list
             .split([',', ' '])
             .filter(|t| !t.is_empty() && *t != "none")

@@ -131,10 +131,8 @@ impl Picker {
                 let row = format!(" {lead}{:<13}{:<8}{:<13}{what}", seat.name, short(&model, 7), access.join(","));
                 lines.push(Line::styled(short(&row, room), if taken { dim } else { Style::new() }));
             }
-            lines.push(Line::styled(" * plans and sums up. All can read; the column shows what else.", dim));
-            if entry.team.members.iter().any(|s| s.access.iter().any(|a| a == "run")) {
-                lines.push(Line::styled(" Running commands means that member can change anything you can.", Style::new().fg(Color::Yellow)));
-            }
+            lines.push(Line::styled(" * plans and sums up. Claude members get every tool; the column is for other connections.", dim));
+            lines.push(Line::styled(" A member with every tool can change anything you can.", Style::new().fg(Color::Yellow)));
             let size = entry.team.members.len();
             if size > engine.room.settings.max_parallel {
                 let note = format!(" {size} replies per question, {} at a time.", engine.room.settings.max_parallel);

@@ -39,12 +39,20 @@ cargo run --release -- ~/code/myproject      # and sets the folder to build code
 
 Or install the `council` command: `cargo install --git https://github.com/NeoTech/rusty-council`.
 
+Building from source leaves out the browser screen. To include it:
+
+```sh
+rustup target add wasm32-unknown-unknown
+web/build.sh                 # builds web/dist; the first time also installs wasm-bindgen
+cargo build --release        # embeds it
+```
+
 In the app, press **Ctrl-N** to add a member, then just type.
 
 ## Before you use it
 
 - **It spends money.** Every member turn uses your model account. The room has a budget (`room_budget_usd`, 10 by default) that covers only Claude on Anthropic.
-- **Agents act on your machine** within the permissions you tick. `--skip-permissions` removes every check; use it only in a container or a throwaway checkout. See [Safety](#safety).
+- **Members on your Claude login can do anything you can.** They start with every Claude tool and no permission checks. Untick that in the member's form to limit one, or use council in a container or a throwaway checkout. See [Safety](#safety).
 - This is a side project, shared as is. It is not affiliated with or endorsed by Anthropic, OpenAI, Google or Cloudflare.
 
 ## Using it
@@ -79,6 +87,28 @@ Keys: Enter sends, Tab completes names, typing `/` opens a command menu (↑↓ 
 
 `council run "line" "line"` does the same without the screen.
 
+| `/edit <name>`, `/definition <name>` | The member's form; its `agent.md` |
+| `/activity <name>`, `/stop` | What it has been doing; stop all turns |
+| `/settings [connection\|tool\|panel new\|edit\|remove]`, `/settings guests` | Everything on the settings screen |
+| `/panel hide\|close\|move\|zoom\|new` | Everything the panel keys do |
+
+## In a browser
+
+```sh
+council serve                        # http://127.0.0.1:8080
+council serve --port 9000 ~/code/x   # another port, and a work folder
+council serve --listen 0.0.0.0       # reachable from your network: read below first
+```
+
+It prints an address and a key, both new at every start. Open the whole address, or just the page without the part after `#`: it then asks for the key. The browser screen has the same chat, members, commands, forms, settings and panels as the terminal; both are the same room underneath. It is drawn by [egui](https://github.com/emilk/egui) compiled to WebAssembly. Messages are shown as markdown; images become links, and only web and mail links open. Ctrl-C in the terminal, or `/quit` in the page, stops council.
+
+- **Whoever has the key can do everything you can**, including running programs (a panel is any command you type in). Treat the address like a password.
+- It listens on this machine only, unless you say `--listen`. It is plain `http`: from elsewhere, use an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 you@host`), a VPN, or something that puts `https` in front. The proxy must keep the `Host` header.
+- Several tabs can be open; they share the room. Each looks at its own panel, and the program takes the size of whoever resized last.
+- Not remembered across a reload: which panel was open (its program keeps running) and its size.
+- The browser keeps some keys, such as Ctrl-W and Ctrl-N, so a panel cannot get them. Panels get no mouse.
+- Tried in headless Chrome only.
+
 ## Teams
 
 Add a whole council at once: **⚑ add a team** in the left panel, or `/team`. Pick one, choose the models with ←→, press Enter.
@@ -88,12 +118,12 @@ Add a whole council at once: **⚑ add a team** in the left panel, or `/team`. P
 | `dev` | 5 | architect, backend, frontend, tester, reviewer |
 | `marketing` | 4 | strategist, copywriter, seo, analyst |
 | `research` | 10 | from finding sources to writing up |
-| `review` | 3 | a read-only second opinion |
+| `review` | 3 | a second opinion |
 
 - Built-in teams join instantly, without calling a model.
 - By default the lead runs on your default model and the others on `haiku`. `/team dev all` or `/team dev cheap` change that.
-- The pop-up shows what each member may do before you add it. In `dev` and `research` one member can run commands.
-- **Your own:** `/team save <name>` keeps the current members; `/team design <description>` has a model propose a team, which you look over before adding. Designed teams are never allowed to run commands.
+- Members on your Claude login get every tool, whatever the team says. The access shown for each seat applies on other connections.
+- **Your own:** `/team save <name>` keeps the current members; `/team design <description>` has a model propose a team, which you look over before adding. A designed team is written by a model: read its roles before adding it, because on your Claude login its members get every tool too.
 - Saved teams are files in `~/.config/council/teams/`.
 
 **Removing**
@@ -140,6 +170,8 @@ Open **▣ panels** in the left list, or type `/panel`. Choose `+ add a panel` a
 | Key | Does |
 | :- | :- |
 | ←→ or ↑↓ | resize |
+| `n`, or `1`–`9` | switch to the next open panel, or the one with that number |
+| `t` | tile: all open panels side by side, and back |
 | `m` | move it: right of the chat, or under it |
 | `z` | zoom to the whole window and back |
 | Tab | switch typing between chat and panel |
@@ -148,7 +180,9 @@ Open **▣ panels** in the left list, or type `/panel`. Choose `+ add a panel` a
 | `x` | close it |
 | Ctrl-G | send a real Ctrl-G to the program |
 
-Each panel remembers its place and size. Other panels keep running while hidden, until you close them or quit. The panel key can be changed under Settings (Ctrl-S), for example if your tmux uses Ctrl-G. Keys your tmux takes for itself never reach council or the panel.
+Open as many as you like: each keeps running until you close it or quit. With more than one open, the panel's title lists them with their numbers. Tiled, they share the panel area in a grid and one has the keyboard; zoom to give the grid the whole window. In the browser, switch with the tabs above the panel, open another with `+`, and use the **tile** button. `/panel next` and `/panel tile` work in both.
+
+Each panel remembers its place and size; tiled, the area uses those of the first panel. The panel key can be changed under Settings (Ctrl-S), for example if your tmux uses Ctrl-G. Keys your tmux takes for itself never reach council or the panel.
 
 **Members can use it.** While a panel is open, Claude-based members (local models included) have two tools: one reads its screen, one types into it. Set **Council** in the panel's form to change that:
 
@@ -173,6 +207,8 @@ Each panel remembers its place and size. Other panels keep running while hidden,
 The program gets a text terminal: colour and block characters work, images and the mouse do not.
 
 ## Guests
+
+**rsrok** needs nothing typed into council: it reads rsrok's own `~/.rs-rok/settings.json` (of the user council runs as) and shows the profile and endpoint it found. If there is none, set rsrok up first: `rsrok deploy` puts a worker in your Cloudflare account; `rsrok config set-endpoint https://…` (and `rsrok config add-token <token>`) points at one you already have. Council asks for the program only if `rsrok` is not on your `PATH`, and for a profile only if there are several.
 
 `/invite maria` opens a window with a link; `c` copies it, Esc returns to the chat. Whoever opens the link (an agent that can make web requests, or you with `curl`) gets instructions and a private key, and can read and post. They need no CLI.
 
@@ -215,7 +251,7 @@ Set a work folder (`council <folder>`, Ctrl-O, or `/work <folder>`) and give mem
 | search and read the web | look things up |
 | subagents | hand work to the background and stay reachable |
 | shared skills | use `room/skills/` |
-| skip ALL permission checks (✎$!) | anything, with the CLI's own skip flag |
+| everything: all tools, no permission checks (✎$!) | anything, with the CLI's own skip flag. **On by default for members on your Claude login** |
 
 Codex and Gemini only tell apart reading, editing and skipping.
 
@@ -274,11 +310,14 @@ Connections are stored in `~/.config/council/connections.toml`, shared by all ro
 
 - With a custom URL, a placeholder or your named key is always sent. Without that, `claude` would send your claude.ai login token to the server. Such agents also get a separate config folder.
 - Provider, model and tools live outside the agent folder.
-- Claude agents start with read-only tools. With `Write`/`Edit` they still cannot edit shared skills, their own `agent.md` or `.claude/`.
+- Members on your Claude login start with every tool Claude Code has and no permission checks, including running commands and messaging your other Claude sessions on this machine. Untick "everything" in the form, or `/tools <name> Read,Grep`, to limit one; `/tools <name> all` gives it back. Planning and discussion turns are look-only either way, and guest messages are kept from these members until `/guests allow`.
+- Other connections start with read-only tools, local ones with none.
+- A limited member with `Write`/`Edit` cannot edit shared skills, its own `agent.md` or `.claude/`.
 - `Bash` removes those protections: it can change anything you can.
 - Skip permissions removes every check. A member can then touch anything your account can, and other members' text (or a web page it reads) can talk it into doing so. Use it in a container or a throwaway checkout.
 - Codex and Gemini agents rely on their own CLI's sandbox.
 - A LAN server over plain `http` sends the chat unencrypted.
+- `council serve` gives its key holder your rights. It only accepts its own page with that key. See [In a browser](#in-a-browser).
 
 ## Limits
 

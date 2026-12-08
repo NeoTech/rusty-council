@@ -38,6 +38,14 @@ pub struct Provider {
 }
 
 impl Provider {
+    /// Claude on its own service, whose members start with every tool and no
+    /// permission checks. Other servers and CLIs start with less.
+    pub fn full_access(&self) -> bool {
+        self.kind == Kind::Claude && self.base_url.is_none()
+    }
+}
+
+impl Provider {
     pub fn binary(&self) -> &str {
         self.command.as_deref().unwrap_or(match self.kind {
             Kind::Claude => "claude",

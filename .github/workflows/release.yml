@@ -11,7 +11,21 @@ permissions:
   contents: read
 
 jobs:
+  # The browser screen is the same on every platform: build it once.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - run: web/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-screen
+          path: web/dist
+          if-no-files-found: error
+
   build:
+    needs: web
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +49,16 @@ jobs:
             echo "tag $GITHUB_REF_NAME but Cargo.toml says $version" >&2
             exit 1
           fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-screen
+          path: web/dist
+
+      # Without these `council serve` would be missing from the release.
+      - name: Check the browser screen is there
+        shell: bash
+        run: test -s web/dist/web.js && test -s web/dist/web_bg.wasm
 
       - name: Install the musl compiler
         if: contains(matrix.target, 'musl')
@@ -71,6 +95,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: council-*
           path: dist
           merge-multiple: true
       - name: Create the release

@@ -1,3 +1,4 @@
+mod app;
 mod backend;
 mod config;
 mod engine;
@@ -9,7 +10,9 @@ mod os;
 mod pane;
 mod panels;
 mod providers;
+mod serve;
 mod settings;
+mod sheets;
 mod suggest;
 mod teams;
 mod templates;
@@ -29,6 +32,8 @@ pub static QUIT: AtomicBool = AtomicBool::new(false);
 const USAGE: &str = "\
 usage: council [options] [WORKFOLDER]       open the group chat
        council [options] run LINE..         run chat lines or /commands without the screen
+       council [options] serve [--listen ADDRESS] [--port PORT] [WORKFOLDER]
+                                            the same room with its screen in a browser
        council update [--check]             install the latest release, or only look
        council --version
 options:
@@ -51,6 +56,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut dir = PathBuf::from("room");
     let (mut work, mut skip, mut lines) = (None, false, None);
+    let (mut serve, mut listen, mut port) = (false, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dir" => dir = PathBuf::from(args.next().context("--dir needs a folder")?),
@@ -71,13 +77,19 @@ fn main() -> Result<()> {
                 };
                 return update::run(only_check);
             }
+            "serve" if work.is_none() => serve = true,
+            "--listen" => listen = Some(args.next().context("--listen needs an address")?),
+            "--port" => port = Some(args.next().context("--port needs a number")?.parse::<u16>().context("--port needs a number")?),
             "run" => lines = Some(args.by_ref().collect::<Vec<_>>()),
             other if !other.starts_with('-') && work.is_none() => work = Some(other.to_string()),
             other => bail!("unexpected '{other}'\n{USAGE}"),
         }
     }
+    if !serve && (listen.is_some() || port.is_some()) {
+        bail!("--listen and --port belong to `council serve`\n{USAGE}");
+    }
     // mintty (Git Bash's own window) hands a program pipes instead of a terminal.
-    if cfg!(windows) && lines.is_none() && !std::io::stdin().is_terminal() {
+    if cfg!(windows) && !serve && lines.is_none() && !std::io::stdin().is_terminal() {
         bail!("this window is not a terminal council can draw in. Use Windows Terminal, or run: winpty council");
     }
     // Not for `update`, whose clean-up helper has to outlive us.
@@ -87,8 +99,12 @@ fn main() -> Result<()> {
     if let Some(folder) = work {
         engine.set_workspace(&folder)?;
     }
+    if serve {
+        let listen = listen.unwrap_or_else(|| "127.0.0.1".into());
+        return serve::run(app::App::new(engine), &listen, port.unwrap_or(8080));
+    }
     match lines {
-        None => tui::run(&mut engine),
+        None => tui::run(&mut app::App::new(engine)),
         Some(lines) => {
             let mut seen = engine.entries.len();
             for line in &lines {

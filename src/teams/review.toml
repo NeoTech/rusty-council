@@ -1,4 +1,4 @@
-description = "A second opinion on code or a plan, read-only"
+description = "A second opinion on code or a plan"
 
 [[member]]
 name = "security"

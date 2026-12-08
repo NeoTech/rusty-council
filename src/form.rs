@@ -7,6 +7,7 @@ use crate::guests::{self, Access, Mode as Way};
 use crate::panels::ACCESS;
 use crate::providers;
 use anyhow::{Context, Result, bail};
+use protocol::{Button, Command, Dialog, FormAction, Thing, Tone};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
@@ -34,6 +35,7 @@ const COMMAND: &str = "Command";
 const VARS: &str = "Env vars";
 const NOTE: &str = "Note";
 const COUNCIL: &str = "Council";
+const DEFINITION: &str = "Definition";
 const CLI_TOOL: &str = "command-line tool";
 const MCP_PROGRAM: &str = "MCP server, a local program";
 const MCP_URL: &str = "MCP server at a URL";
@@ -53,7 +55,7 @@ const CHECKS: [(&str, &str, &[&str]); 7] = [
     ("web", "search and read the web", &["WebSearch", "WebFetch"]),
     ("agent", "subagents (background work)", &["Agent"]),
     ("skill", "shared skills", &["Skill"]),
-    (SKIP, "skip ALL permission checks", &[]),
+    (SKIP, "everything: all tools, no permission checks", &[]),
 ];
 const SKIP: &str = "skip";
 const CONFIRM_DELETE: &str = "Ctrl-D again to delete this member (its files move to room/removed/)";
@@ -73,6 +75,8 @@ enum Purpose {
     Tool(Option<String>),
     /// A program shown beside the chat; None while adding one.
     Panel(Option<String>),
+    /// A member's `agent.md`, edited in the browser.
+    Definition(String),
 }
 
 const LOCAL_SERVER: &str = "local server, no key";
@@ -98,6 +102,7 @@ struct Field {
 struct Offer {
     name: String,
     local: bool,
+    full: bool,
     models: Vec<String>,
 }
 
@@ -129,7 +134,7 @@ fn offers(engine: &Engine) -> (Vec<Offer>, Vec<String>) {
     let (mut ready, mut missing) = (Vec::new(), Vec::new());
     for (name, p) in &engine.room.providers {
         match providers::check(p) {
-            Ok(models) => ready.push(Offer { name: name.clone(), local: p.local, models }),
+            Ok(models) => ready.push(Offer { name: name.clone(), local: p.local, full: p.full_access(), models }),
             Err(why) => missing.push(format!("{name}: {why}")),
         }
     }
@@ -228,7 +233,16 @@ impl Form {
                 Way::Lan | Way::QuickTunnel => vec![ADDRESS, PUBLIC, TOKEN, PROGRAM, PROFILE],
                 Way::Private => vec![PUBLIC, TOKEN, PROGRAM, PROFILE],
                 Way::Tunnel => vec![ADDRESS, PROGRAM, PROFILE],
-                Way::Rsrok => vec![ADDRESS, PUBLIC, TOKEN],
+                // Ask only for what cannot be found.
+                Way::Rsrok => {
+                    let found = self.get(PROGRAM) == "rsrok" && crate::os::find("rsrok").is_some();
+                    let one = guests::rsrok_profiles().len() < 2 && self.get(PROFILE).is_empty();
+                    [ADDRESS, PUBLIC, TOKEN]
+                        .into_iter()
+                        .chain(found.then_some(PROGRAM))
+                        .chain(one.then_some(PROFILE))
+                        .collect()
+                }
             };
         }
         if matches!(self.purpose, Purpose::Tool(_)) {
@@ -303,7 +317,10 @@ impl Form {
                 text(PUBLIC, &access.url),
                 text(TOKEN, &access.token_env),
                 text(PROGRAM, if access.program.is_empty() { "rsrok" } else { &access.program }),
-                text(PROFILE, &access.profile),
+                Field {
+                    choices: guests::rsrok_profiles().into_iter().map(|p| p.name).filter(|n| !n.is_empty()).collect(),
+                    ..text(PROFILE, &access.profile)
+                },
                 text(PORT, &access.port.to_string()),
             ],
             focus: 0,
@@ -382,6 +399,124 @@ impl Form {
         crate::panels::Def { command: self.get(COMMAND).into(), note: self.get(NOTE).into(), council, ..Default::default() }
     }
 
+    fn definition(engine: &Engine, name: &str) -> Option<Form> {
+        engine.members.get(name)?;
+        let current = std::fs::read_to_string(engine.room.agent_dir(name).join("agent.md")).ok()?;
+        let mut form = Form::folder(engine);
+        form.purpose = Purpose::Definition(name.to_string());
+        form.fields = vec![text(DEFINITION, &current)];
+        Some(form)
+    }
+
+    /// The form a dialog stands for, if it is one.
+    pub fn open(engine: &Engine, dialog: &Dialog) -> Option<Form> {
+        Some(match dialog {
+            Dialog::NewMember => Form::new_member(engine),
+            Dialog::EditMember(name) => return Form::edit_member(engine, name),
+            Dialog::Definition(name) => return Form::definition(engine, name),
+            Dialog::Folder => Form::folder(engine),
+            Dialog::Connection(name) => Form::connection(engine, name.as_deref()),
+            Dialog::Tool(name) => Form::tool(engine, name.as_deref()),
+            Dialog::PanelForm(name) => Form::panel(engine, name.as_deref()),
+            Dialog::Access => Form::access(),
+            _ => return None,
+        })
+    }
+
+    /// This form as the browser draws it.
+    pub fn view(&self, id: u64, error: &str) -> protocol::Form {
+        let fields = self.fields.iter().enumerate().filter(|(_, f)| !self.hidden.contains(&f.label));
+        let fields = fields
+            .map(|(index, f)| {
+                let first_own = f.grant.is_some() && self.fields[index - 1].grant.is_none();
+                protocol::Field {
+                    index,
+                    label: f.label.to_string(),
+                    value: f.value.clone(),
+                    choices: f.choices.clone(),
+                    typed: f.typed,
+                    check: f.check.clone(),
+                    heading: match () {
+                        _ if f.label == CHECKS[0].0 => "Access".to_string(),
+                        _ if first_own => "Tools".to_string(),
+                        _ => String::new(),
+                    },
+                    multiline: f.label == DEFINITION,
+                }
+            })
+            .collect();
+        let mut notes = vec![(self.hint(), Tone::Warn), (self.notice.clone(), Tone::Good)];
+        if !self.unavailable.is_empty() {
+            notes.push((format!("Not available: {}", self.unavailable.join("; ")), Tone::Faint));
+        }
+        notes.push((error.to_string(), Tone::Bad));
+        notes.retain(|(text, _)| !text.is_empty());
+        let mut buttons = Vec::new();
+        if let Purpose::Edit(name) = &self.purpose {
+            let definition = Command::Open(Dialog::Definition(name.clone()));
+            buttons.push(Button { label: "Edit definition".into(), command: definition, confirm: None });
+            let remove = Command::Remove(Thing::Member, name.clone());
+            let confirm = Some(format!("Delete {name}? Its files move to room/removed/."));
+            buttons.push(Button { label: "Delete member".into(), command: remove, confirm });
+        }
+        protocol::Form {
+            title: self.title().trim().to_string(),
+            id,
+            values: self.fields.iter().map(|f| f.value.clone()).collect(),
+            fields,
+            notes,
+            save: if self.purpose == Purpose::New { "Create" } else { "Save" }.to_string(),
+            test: matches!(self.purpose, Purpose::Tool(_) | Purpose::Panel(_) | Purpose::Connection(_)),
+            buttons,
+        }
+    }
+
+    /// Take what the browser sent. True when the form is done with.
+    pub fn apply(&mut self, values: &[String], action: FormAction, engine: &mut Engine) -> Result<bool> {
+        for (field, value) in self.fields.iter_mut().zip(values) {
+            let valid = match &field.check {
+                Some(_) => value.is_empty() || value == "x",
+                None => field.typed || field.choices.contains(value),
+            };
+            if valid {
+                field.value = value.clone();
+            }
+        }
+        self.notice.clear();
+        match action {
+            FormAction::Changed(index) => {
+                if self.fields.get(index).is_some_and(|f| f.label == PROVIDER) {
+                    self.provider_changed(engine);
+                }
+                self.hidden = self.hidden_fields();
+            }
+            FormAction::Test => self.notice = self.test(engine)?,
+            FormAction::Save => {
+                self.submit(engine)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Check what the form describes, without saving it.
+    fn test(&self, engine: &Engine) -> Result<String> {
+        Ok(match self.purpose {
+            Purpose::Tool(_) => {
+                let extra = self.extra();
+                extra.validate()?;
+                extra.status()
+            }
+            Purpose::Panel(_) => {
+                let panel = self.panel_def();
+                panel.validate()?;
+                panel.status()
+            }
+            Purpose::Connection(_) => providers::status(&self.provider(engine)?),
+            _ => String::new(),
+        })
+    }
+
     pub fn folder(engine: &Engine) -> Form {
         let current = engine.room.workspace().map(|p| p.display().to_string()).unwrap_or_default();
         Form {
@@ -410,7 +545,7 @@ impl Form {
         let mut form = Form::member(engine, Purpose::Edit(name.to_string()));
         // Keep the current provider selectable even if it is unreachable now.
         if !form.offers.iter().any(|o| o.name == member.provider) {
-            form.offers.push(Offer { name: member.provider.clone(), local: false, models: vec![] });
+            form.offers.push(Offer { name: member.provider.clone(), local: false, full: false, models: vec![] });
             form.fields[0].choices.push(member.provider.clone());
         }
         form.fields[0].value = member.provider.clone();
@@ -480,7 +615,7 @@ impl Form {
     fn provider_changed(&mut self, engine: &Engine) {
         let provider = self.get(PROVIDER).to_string();
         let Some(offer) = self.offers.iter().find(|o| o.name == provider) else { return };
-        let (models, local) = (offer.models.clone(), offer.local);
+        let (models, local, full) = (offer.models.clone(), offer.local, offer.full);
         let default = &engine.room.settings.default_model;
         let model = models.iter().find(|m| *m == default).or(models.first()).cloned().unwrap_or_default();
         if let Some(f) = self.fields.iter_mut().find(|f| f.label == MODEL) {
@@ -488,7 +623,7 @@ impl Form {
             f.value = model;
         }
         for (key, _, _) in CHECKS {
-            let on = !local && DEFAULT_CHECKS.contains(&key);
+            let on = !local && DEFAULT_CHECKS.contains(&key) || full && key == SKIP;
             self.set(key, if on { "x" } else { "" });
         }
     }
@@ -517,6 +652,13 @@ impl Form {
             Purpose::Access => engine.save_access(&self.access_settings()?),
             Purpose::Tool(old) => engine.save_extra(old.as_deref(), &self.get(NAME).to_lowercase(), self.extra()),
             Purpose::Panel(old) => engine.save_panel(old.as_deref(), &self.get(NAME).to_lowercase(), self.panel_def()),
+            Purpose::Definition(name) => {
+                let text = self.fields.first().map_or("", |f| f.value.as_str());
+                if text.trim().is_empty() {
+                    bail!("a definition cannot be empty");
+                }
+                Ok(std::fs::write(engine.room.agent_dir(name).join("agent.md"), text)?)
+            }
             Purpose::Connection(old) => {
                 let connection = self.provider(engine)?;
                 engine.save_connection(old.as_deref(), &self.get(NAME).to_lowercase(), connection)
@@ -550,25 +692,9 @@ impl Form {
         if self.notice == CONFIRM_DELETE {
             self.notice.clear();
         }
-        if ctrl && key.code == KeyCode::Char('t') && matches!(self.purpose, Purpose::Tool(_)) {
-            let extra = self.extra();
-            (self.notice, self.error) = match extra.validate() {
-                Ok(()) => (extra.status(), String::new()),
-                Err(e) => (String::new(), e.to_string()),
-            };
-            return Action::Stay;
-        }
-        if ctrl && key.code == KeyCode::Char('t') && matches!(self.purpose, Purpose::Panel(_)) {
-            let panel = self.panel_def();
-            (self.notice, self.error) = match panel.validate() {
-                Ok(()) => (panel.status(), String::new()),
-                Err(e) => (String::new(), e.to_string()),
-            };
-            return Action::Stay;
-        }
-        if ctrl && key.code == KeyCode::Char('t') && matches!(self.purpose, Purpose::Connection(_)) {
-            (self.notice, self.error) = match self.provider(engine) {
-                Ok(p) => (providers::status(&p), String::new()),
+        if ctrl && key.code == KeyCode::Char('t') && matches!(self.purpose, Purpose::Tool(_) | Purpose::Panel(_) | Purpose::Connection(_)) {
+            (self.notice, self.error) = match self.test(engine) {
+                Ok(found) => (found, String::new()),
                 Err(e) => (String::new(), e.to_string()),
             };
             return Action::Stay;
@@ -631,6 +757,79 @@ impl Form {
         Action::Stay
     }
 
+    /// What to know about the choices made.
+    fn hint(&self) -> String {
+        if self.purpose == Purpose::Access && self.way() == Way::Rsrok {
+            return self.rsrok_hint();
+        }
+        let hint = match self.purpose {
+            Purpose::Folder => "Where members build code. Empty = none.",
+            Purpose::Definition(_) => "Who this member is. It reads this at the start of each turn.",
+            Purpose::Access => match self.way() {
+                // Said by `rsrok_hint`, which knows what is set up.
+                Way::Rsrok => "",
+                Way::Lan => "Guests on your own network. Plain http.",
+                Way::Private => "Guests enrolled in your Cloudflare Mesh (WARP) or Tailscale network. Address: this machine's IP there.",
+                Way::QuickTunnel => "A temporary public https address, new each time. Needs cloudflared. Cloudflare offers it for testing only.",
+                Way::Tunnel => "Point the tunnel at http://localhost:PORT. With a token var council runs cloudflared; empty if it already runs. Add Cloudflare Access to limit who gets in.",
+            },
+            Purpose::Connection(_) => match self.get(TYPE) {
+                LOCAL_SERVER => "Server with an Anthropic-style API. Models are listed by the server.",
+                KEY_SERVER => "Export the key in your shell before starting council.",
+                _ => "Models: names to offer, separated by commas.",
+            },
+            Purpose::Tool(_) => match self.get(TYPE) {
+                CLI_TOOL => "A member given this may run commands starting with it, and no other. Not a sandbox: some programs can start others. Note: what it is for.",
+                MCP_PROGRAM => "Command that starts the server, e.g. npx -y @some/mcp-server. Env vars: NAMES of variables it needs.",
+                _ => "Env vars: NAME of the variable holding the token, if the server needs one.",
+            },
+            Purpose::Panel(_) if self.get(COUNCIL) == ACCESS[0].0 && crate::panels::runs_anything(self.get(COMMAND)) => {
+                "Warning: with this program, a member that types can run anything as you, whatever its own access. Consider see only."
+            }
+            Purpose::Panel(_) => "Any terminal program; it runs with your rights, in the work folder if set. Note: what it shows. Council: members that type can do whatever the program can.",
+            _ if self.ticked(SKIP) => "Warning: no permission checks at all. It can do anything you can.",
+            _ if self.ticked("run") => "Warning: running commands means it can change anything you can.",
+            _ if self.tools().iter().any(|t| t.contains(':')) => {
+                "Your tools run without asking and can do whatever they are able to. Claude connections only. A member that also edits files may use basic file commands."
+            }
+            _ if self.ticked("edit") => "Edits the work folder.",
+            _ => "",
+        };
+        hint.to_string()
+    }
+
+    /// What was found of rsrok, or how to set it up.
+    fn rsrok_hint(&self) -> String {
+        let profiles = guests::rsrok_profiles();
+        let wanted = self.get(PROFILE);
+        let found = profiles.iter().find(|p| wanted.is_empty() || p.name == wanted);
+        let program = self.get(PROGRAM);
+        if crate::os::find(program).is_none() {
+            return format!("`{program}` is not installed. Get it from github.com/NeoTech/rsrok, or give its full path.");
+        }
+        match found {
+            Some(p) => format!("Found in {}: profile {:?}, {}", guests::RSROK_SETTINGS, p.name, p.endpoint),
+            None if profiles.is_empty() => guests::rsrok_setup(),
+            None => format!("No profile called {wanted:?} in {}.", guests::RSROK_SETTINGS),
+        }
+    }
+
+    fn title(&self) -> String {
+        match &self.purpose {
+            Purpose::New => " New member ".to_string(),
+            Purpose::Edit(name) => format!(" Edit {name} "),
+            Purpose::Folder => " Work folder ".to_string(),
+            Purpose::Definition(name) => format!(" Definition of {name} "),
+            Purpose::Access => " Guest access ".to_string(),
+            Purpose::Tool(None) => " New tool ".to_string(),
+            Purpose::Tool(Some(name)) => format!(" Tool {name} "),
+            Purpose::Connection(None) => " New connection ".to_string(),
+            Purpose::Panel(None) => " New panel ".to_string(),
+            Purpose::Panel(Some(name)) => format!(" Panel {name} "),
+            Purpose::Connection(Some(name)) => format!(" Connection {name} "),
+        }
+    }
+
     pub fn draw(&self, f: &mut Frame, screen: Rect) {
         let width = screen.width.saturating_sub(4).min(74);
         let value_width = width.saturating_sub(15).max(10) as usize;
@@ -684,38 +883,8 @@ impl Form {
             }
         }
         lines.push(Line::default());
-        let hint = match self.purpose {
-            Purpose::Folder => "Where members build code. Empty = none.",
-            Purpose::Access => match self.way() {
-                Way::Rsrok => "Your rsrok worker, as set up with `rsrok deploy` or `rsrok config set-endpoint`. Program: name or full path. Profile: empty = active.",
-                Way::Lan => "Guests on your own network. Plain http.",
-                Way::Private => "Guests enrolled in your Cloudflare Mesh (WARP) or Tailscale network. Address: this machine's IP there.",
-                Way::QuickTunnel => "A temporary public https address, new each time. Needs cloudflared. Cloudflare offers it for testing only.",
-                Way::Tunnel => "Point the tunnel at http://localhost:PORT. With a token var council runs cloudflared; empty if it already runs. Add Cloudflare Access to limit who gets in.",
-            },
-            Purpose::Connection(_) => match self.get(TYPE) {
-                LOCAL_SERVER => "Server with an Anthropic-style API. Models are listed by the server.",
-                KEY_SERVER => "Export the key in your shell before starting council.",
-                _ => "Models: names to offer, separated by commas.",
-            },
-            Purpose::Tool(_) => match self.get(TYPE) {
-                CLI_TOOL => "A member given this may run commands starting with it, and no other. Not a sandbox: some programs can start others. Note: what it is for.",
-                MCP_PROGRAM => "Command that starts the server, e.g. npx -y @some/mcp-server. Env vars: NAMES of variables it needs.",
-                _ => "Env vars: NAME of the variable holding the token, if the server needs one.",
-            },
-            Purpose::Panel(_) if self.get(COUNCIL) == ACCESS[0].0 && crate::panels::runs_anything(self.get(COMMAND)) => {
-                "Warning: with this program, a member that types can run anything as you, whatever its own access. Consider see only."
-            }
-            Purpose::Panel(_) => "Any terminal program; it runs with your rights, in the work folder if set. Note: what it shows. Council: members that type can do whatever the program can.",
-            _ if self.ticked(SKIP) => "Warning: no permission checks at all. It can do anything you can.",
-            _ if self.ticked("run") => "Warning: running commands means it can change anything you can.",
-            _ if self.tools().iter().any(|t| t.contains(':')) => {
-                "Your tools run without asking and can do whatever they are able to. Claude connections only. A member that also edits files may use basic file commands."
-            }
-            _ if self.ticked("edit") => "Edits the work folder.",
-            _ => "",
-        };
-        for piece in textwrap::wrap(hint, width as usize - 4) {
+        let hint = self.hint();
+        for piece in textwrap::wrap(&hint, width as usize - 4) {
             lines.push(Line::styled(format!(" {piece}"), Style::new().fg(Color::Yellow)));
         }
         for piece in textwrap::wrap(&self.notice, width as usize - 4) {
@@ -732,25 +901,14 @@ impl Form {
         let keys = match self.purpose {
             Purpose::Edit(_) => " ↑↓ · ←→ · Space · ^E definition · ^D delete · Enter save · Esc",
             Purpose::New => " ↑↓ field · ←→ choose · Space tick · Enter create · Esc",
-            Purpose::Folder => " Enter save · Ctrl-U clear · Esc cancel",
+            Purpose::Folder | Purpose::Definition(_) => " Enter save · Ctrl-U clear · Esc cancel",
             Purpose::Access => " ↑↓ field · ←→ choose · Enter save · Esc cancel",
             Purpose::Tool(_) => " ↑↓ field · ←→ type · Ctrl-T test · Enter save · Esc",
             Purpose::Connection(_) => " ↑↓ field · ←→ type · Ctrl-T test · Enter save · Esc",
             Purpose::Panel(_) => " ↑↓ field · ←→ choose · Ctrl-T test · Enter save · Esc",
         };
         lines.push(Line::styled(keys, dim));
-        let title = match &self.purpose {
-            Purpose::New => " New member ".to_string(),
-            Purpose::Edit(name) => format!(" Edit {name} "),
-            Purpose::Folder => " Work folder ".to_string(),
-            Purpose::Access => " Guest access ".to_string(),
-            Purpose::Tool(None) => " New tool ".to_string(),
-            Purpose::Tool(Some(name)) => format!(" Tool {name} "),
-            Purpose::Connection(None) => " New connection ".to_string(),
-            Purpose::Panel(None) => " New panel ".to_string(),
-            Purpose::Panel(Some(name)) => format!(" Panel {name} "),
-            Purpose::Connection(Some(name)) => format!(" Connection {name} "),
-        };
+        let title = self.title();
         let height = (lines.len() as u16 + 2).min(screen.height);
         let area = Rect {
             x: screen.x + (screen.width.saturating_sub(width)) / 2,

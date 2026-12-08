@@ -1,7 +1,7 @@
 //! What the popup above the input offers: commands, then what each one expects.
 
 /// Commands in menu order: Enter on a bare `/` takes the first, so it is a harmless one.
-pub const COMMANDS: [(&str, &str); 23] = [
+pub const COMMANDS: [(&str, &str); 26] = [
     ("/discuss", "talk first, no changes"),
     ("/solve", "work on it until agreed"),
     ("/synth", "one member sums up"),
@@ -12,11 +12,14 @@ pub const COMMANDS: [(&str, &str); 23] = [
     ("/remove", "remove a member"),
     ("/model", "change a member's model"),
     ("/tools", "what a member may do"),
+    ("/definition", "edit a member's definition"),
+    ("/activity", "what a member has been doing"),
+    ("/stop", "stop all running turns"),
     ("/models", "list a connection's models"),
     ("/work", "set the work folder"),
     ("/panel", "a program beside the chat"),
     ("/look", "send the panel's screen to the council"),
-    ("/settings", "model connections and guest access"),
+    ("/settings", "connections, tools, panels, guest access"),
     ("/invite", "link for an outside guest"),
     ("/guests", "who is in; allow or block"),
     ("/revoke", "remove a guest"),
@@ -28,7 +31,7 @@ pub const COMMANDS: [(&str, &str); 23] = [
 ];
 
 /// Useless without more: Enter in the menu only fills these in.
-const NEEDS_TEXT: [&str; 7] = ["/edit", "/show", "/remove", "/model", "/tools", "/models", "/revoke"];
+const NEEDS_TEXT: [&str; 8] = ["/edit", "/show", "/remove", "/model", "/tools", "/models", "/revoke", "/definition"];
 /// Enter fills these in unless the whole name was typed.
 const TAKES_TEXT: [&str; 4] = ["/discuss", "/solve", "/invite", "/look"];
 
@@ -179,7 +182,8 @@ pub fn menu(input: &str, known: &Known) -> Option<Menu> {
             let word = word.rsplit(',').next().unwrap_or("");
             let chosen: Vec<&str> = rest.split([' ', ',']).collect();
             let builtin = TOOLS.iter().map(|(t, d)| (t.to_string(), d.to_string()));
-            let options = builtin.chain(known.extras.iter().cloned());
+            let all = (done.len() == 1).then(|| ("all".to_string(), "every tool, no permission checks".to_string()));
+            let options = all.into_iter().chain(builtin).chain(known.extras.iter().cloned());
             let options = options.filter(|(t, _)| !chosen.contains(&t.as_str()) || t == word).collect();
             let usage = match done.len() {
                 1 if word.is_empty() => "Enter: tick boxes · ↓ or type: list tools",
@@ -230,7 +234,52 @@ pub fn menu(input: &str, known: &Known) -> Option<Menu> {
         ("/team", 1) if rest.starts_with("delete") => pick("which saved team", known.teams.clone(), true),
         ("/team", _) if rest.starts_with("design") => make("who should be in it, and what for", vec![], word, false),
         ("/invite", 0) => make("a name for the guest, then Enter", vec![], word, false),
-        ("/panel", 0) => pick("Enter: list panels · or choose", known.panels.clone(), false),
+        ("/panel", 0) => {
+            let own = [
+                ("next", "the next open panel"),
+                ("tile", "all open panels side by side, and back"),
+                ("hide", "leave it running, out of sight"),
+                ("close", "end the program"),
+                ("move", "right of the chat, or below it"),
+                ("zoom", "the whole screen, and back"),
+                ("new", "add a panel"),
+                ("edit", "change a panel"),
+                ("remove", "delete a panel"),
+            ];
+            let own = own.map(|(v, d)| (v.to_string(), d.to_string()));
+            pick("Enter: list panels · or choose", known.panels.iter().cloned().chain(own).collect(), false)
+        }
+        ("/panel", 1) if matches!(done[0], "edit" | "remove" | "close") => {
+            pick("which panel", known.panels.clone(), done[0] != "close")
+        }
+        ("/activity", 0) => pick("whose · Enter alone: back to the chat", members(|m| m.1.clone()), false),
+        ("/definition", 0) => pick("/definition <member>", members(|m| m.1.clone()), true),
+        ("/folder", 0) => make("folder · Tab completes · empty clears", folders(word), word, false),
+        ("/settings", 0) => {
+            let all = [
+                ("connection", "a way to reach models"),
+                ("tool", "a command-line tool or MCP server"),
+                ("panel", "a program beside the chat"),
+                ("guests", "how outside guests reach the room"),
+                ("panelkey", "change the key that controls panels"),
+            ];
+            let all = all.map(|(v, d)| (v.to_string(), d.to_string())).to_vec();
+            pick("Enter: the settings screen · or choose", all, false)
+        }
+        ("/settings", 1) if matches!(done[0], "connection" | "tool" | "panel") => {
+            let all = [("new", "add one"), ("edit", "change one"), ("remove", "delete one")];
+            pick("do what", all.map(|(v, d)| (v.to_string(), d.to_string())).to_vec(), true)
+        }
+        ("/settings", 2) if matches!(done[1], "edit" | "remove") => {
+            let named = |name: &String| (name.clone(), String::new());
+            let all: Vec<(String, String)> = match done[0] {
+                "connection" => known.connections.iter().map(|c| named(&c.0)).collect(),
+                // Entries are `kind:name`.
+                "tool" => known.extras.iter().map(|(id, what)| (id.split(':').next_back().unwrap_or(id).to_string(), what.clone())).collect(),
+                _ => known.panels.clone(),
+            };
+            pick("which one", all, true)
+        }
         ("/look", _) => text("what to ask about what the panel shows"),
         ("/synth", 0) => pick("Enter, or choose who sums up", at_names(), false),
         ("/discuss", _) => text("type the topic · @name first picks who"),
@@ -291,5 +340,8 @@ mod tests {
         assert_eq!(enter("hi @jake"), (true, "hi @jake".into()));
         assert!(menu("plain words", &known()).is_none());
         assert!(values("/solve fix the ").is_empty());
+        assert_eq!(values("/settings tool edit "), ["wr"]);
+        assert_eq!(values("/settings connection remove "), ["anthropic"]);
+        assert!(values("/panel ").contains(&"zoom".to_string()));
     }
 }

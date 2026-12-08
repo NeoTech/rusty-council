@@ -246,6 +246,52 @@ fn tunnel_program(mut command: Command, expect: bool) -> Result<(Child, Announce
 }
 
 /// Start listening, and the tunnel if one is wanted.
+/// A profile in rsrok's own settings. Only what council shows is read; the
+/// token stays in the file.
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct RsrokProfile {
+    #[serde(default)]
+    pub name: String,
+    pub endpoint: String,
+}
+
+/// Where rsrok keeps its settings, for the user council runs as.
+pub const RSROK_SETTINGS: &str = "~/.rs-rok/settings.json";
+
+/// The profiles in a settings file, the active one first. rsrok has written
+/// three shapes: a list, `{active_profile, profiles}`, and one bare profile.
+fn read_rsrok(text: &str) -> Vec<RsrokProfile> {
+    #[derive(Deserialize)]
+    struct Wrapped {
+        #[serde(default)]
+        active_profile: String,
+        profiles: Vec<RsrokProfile>,
+    }
+    if let Ok(list) = serde_json::from_str::<Vec<RsrokProfile>>(text) {
+        return list;
+    }
+    if let Ok(mut wrapped) = serde_json::from_str::<Wrapped>(text) {
+        wrapped.profiles.sort_by_key(|p| p.name != wrapped.active_profile);
+        return wrapped.profiles;
+    }
+    serde_json::from_str::<RsrokProfile>(text).into_iter().collect()
+}
+
+/// What rsrok is set up with; empty if it is not.
+pub fn rsrok_profiles() -> Vec<RsrokProfile> {
+    let path = crate::os::home().map(|home| home.join(".rs-rok").join("settings.json"));
+    path.and_then(|path| std::fs::read_to_string(path).ok()).map_or_else(Vec::new, |text| read_rsrok(&text))
+}
+
+/// What to do when it is not.
+pub fn rsrok_setup() -> String {
+    format!(
+        "rsrok is not set up: there is no endpoint in {RSROK_SETTINGS}. Either run `rsrok deploy` to put a worker in \
+         your Cloudflare account, or point at one you have with `rsrok config set-endpoint https://…` and, if it needs \
+         one, `rsrok config add-token <token>`."
+    )
+}
+
 pub fn serve(access: &Access) -> Result<Server> {
     let host = match access.mode {
         Mode::Lan => lan_address(),
@@ -274,6 +320,10 @@ pub fn serve(access: &Access) -> Result<Server> {
             (base, announced, tunnel) = (None, Some(rx), Some(child));
         }
         Mode::Rsrok => {
+            // Without settings it would try a worker on this machine and fail.
+            if rsrok_profiles().is_empty() {
+                bail!(rsrok_setup());
+            }
             let program = if access.program.is_empty() { "rsrok" } else { &access.program };
             let mut command = crate::os::command(program);
             // A fresh name each time: unguessable, and it cannot collide with
@@ -474,6 +524,16 @@ if (key) entered();
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_every_shape_of_rsrok_settings() {
+        let names = |text: &str| read_rsrok(text).iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(r#"[{"name":"a","endpoint":"https://a","auth_token":"t"},{"name":"b","endpoint":"https://b"}]"#), ["a", "b"]);
+        let wrapped = r#"{"active_profile":"b","profiles":[{"name":"a","endpoint":"https://a"},{"name":"b","endpoint":"https://b"}]}"#;
+        assert_eq!(names(wrapped), ["b", "a"]);
+        assert_eq!(read_rsrok(r#"{"endpoint":"https://c","auth_token":"t"}"#)[0].endpoint, "https://c");
+        assert!(read_rsrok("").is_empty() && read_rsrok("[]").is_empty() && read_rsrok("{}").is_empty());
+    }
 
     #[test]
     fn reads_tunnel_addresses() {

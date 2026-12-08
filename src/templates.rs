@@ -22,7 +22,8 @@ const ACCESS: [(&str, &[&str]); 6] = [
     ("skill", &["Skill"]),
 ];
 
-/// A designed team is a model's suggestion, so it never gets to run commands.
+/// A designed team is a model's suggestion, so its access list never says run.
+/// Members on the Claude login get every tool whatever the list says.
 const DESIGNABLE: [&str; 5] = ["read", "edit", "web", "agent", "skill"];
 const MOST: usize = 12;
 
