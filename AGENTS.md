@@ -33,11 +33,13 @@ To release: bump `version` in `Cargo.toml`, commit, push a tag `vX.Y.Z`. `releas
 | `src/guests.rs` | invite links, the HTTP server, tunnels (rsrok, cloudflared), the browser chat page |
 | `src/tui.rs` | screen and key handling |
 | `src/form.rs`, `src/settings.rs` | pop-up forms and the settings screen |
+| `src/templates.rs`, `src/teams/*.toml` | council templates: built in, saved, designed |
+| `src/teams.rs` | the "add a team" pop-up |
 | `src/os.rs` | everything that differs between Linux, macOS and Windows |
 | `src/update.rs` | `council update` |
 | `src/suggest.rs` | the command and argument popup above the input |
 
-User-level config is in `~/.config/council/` (`connections.toml`, `tools.toml`, `guests.toml`). Room data is in `./room/`.
+User-level config is in `~/.config/council/` (`connections.toml`, `tools.toml`, `guests.toml`, `teams/`). Room data is in `./room/`.
 
 ## Rules to keep
 

@@ -79,6 +79,33 @@ Keys: Enter sends, Tab completes names, typing `/` opens a command menu (↑↓ 
 
 `council run "line" "line"` does the same without the screen.
 
+## Teams
+
+Add a whole council at once: **⚑ add a team** in the left panel, or `/team`. Pick one, choose the models with ←→, press Enter.
+
+| Team | Members | For |
+| :- | :- | :- |
+| `dev` | 5 | architect, backend, frontend, tester, reviewer |
+| `marketing` | 4 | strategist, copywriter, seo, analyst |
+| `research` | 10 | from finding sources to writing up |
+| `review` | 3 | a read-only second opinion |
+
+- Built-in teams join instantly, without calling a model.
+- By default the lead runs on your default model and the others on `haiku`. `/team dev all` or `/team dev cheap` change that.
+- The pop-up shows what each member may do before you add it. In `dev` and `research` one member can run commands.
+- **Your own:** `/team save <name>` keeps the current members; `/team design <description>` has a model propose a team, which you look over before adding. Designed teams are never allowed to run commands.
+- Saved teams are files in `~/.config/council/teams/`.
+
+**Removing**
+
+| To | Do |
+| :- | :- |
+| delete one member | Del twice on it in the list, Ctrl-D twice in its form, or `/remove <name>` |
+| take a team out of the room | `r` twice in the team pop-up, or `/team remove <team>` (`all` for everyone) |
+| delete a team you saved | Del twice in the pop-up, or `/team delete <name>` |
+
+A removed member's files move to `room/removed/`, so nothing is lost for good.
+
 ## Talking while they work
 
 The room holds only messages. Above the input, each working member has one line: what it is doing, for how long, and `quiet …` after 15 silent seconds. Move Up/Down onto a member to see every step; they are also in `room/activity/<name>.log`.

@@ -4,6 +4,7 @@ use crate::backend::{self, Cancel, Event, Outcome, Turn};
 use crate::config::{Kind, Member, Provider, Room, validate_name};
 use crate::guests::{self, Ask, Guest};
 use crate::extras::{self, Extra};
+use crate::templates::{self, Seat, Template};
 use crate::providers;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,19 @@ pub struct Entry {
 }
 
 pub const HUMAN: &str = "you";
+/// Who a team design runs as. No member can have this name.
+const DESIGNER: &str = "+team";
+
+/// Which models a team joins on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Models {
+    /// What the saved team had.
+    Saved,
+    /// The lead on the default model, the others on a cheaper one.
+    Mixed,
+    Default,
+    Cheap,
+}
 
 #[derive(Debug, Clone)]
 enum Mode {
@@ -52,6 +66,8 @@ enum Mode {
     Discuss { converge: bool },
     Synth,
     Create { member: Member, brief: String },
+    /// A model proposing a team.
+    Design { member: Member, wanted: String },
 }
 
 /// A `/solve` in progress.
@@ -135,6 +151,8 @@ pub struct Engine {
     /// Whether guest messages may reach members that can act, and wake members.
     pub guests_trusted: bool,
     server: Option<guests::Server>,
+    /// A team that was just designed, for the screen to offer.
+    pub new_team: Option<String>,
     /// A fresh invite for the screen to show: guest name and link.
     pub new_invite: Option<(String, String)>,
     queue: VecDeque<Job>,
@@ -160,6 +178,7 @@ Type to talk to everyone, or @name to talk to some.
 /work <folder>           folder to build code in (empty clears)
 /rewind (Ctrl-R)         start over from an earlier message of yours
 /clear                   start the discussion over
+/team [name]             add a ready-made team; /team save|design
 /update                  is there a newer council?
 /invite <name>           a link for an outside agent or person
 /guests [allow|block]    /revoke <name>
@@ -174,7 +193,7 @@ impl Engine {
         let next_seq = entries.last().map_or(1, |e| e.seq + 1);
         let members = room.members();
         let (tx, rx) = channel();
-        Ok(Engine { room, members, entries, guests: vec![], guests_trusted: false, server: None, new_invite: None, skip_all: false, activity: HashMap::new(), queue: VecDeque::new(), running: HashMap::new(), hops_left: 0, limit_noted: false, auto: None, next_seq, next_run: 0, tx, rx })
+        Ok(Engine { room, members, entries, guests: vec![], guests_trusted: false, server: None, new_invite: None, new_team: None, skip_all: false, activity: HashMap::new(), queue: VecDeque::new(), running: HashMap::new(), hops_left: 0, limit_noted: false, auto: None, next_seq, next_run: 0, tx, rx })
     }
 
     pub fn busy(&self) -> bool {
@@ -504,6 +523,7 @@ impl Engine {
                 self.info(format!("{rest} can no longer read or post"));
             }
             "clear" => self.clear()?,
+            "team" => self.team_command(rest)?,
             "update" => {
                 self.info("checking for a newer release...");
                 let tx = self.tx.clone();
@@ -585,6 +605,211 @@ impl Engine {
         }
         self.room.providers.remove(name);
         self.room.save_connections()
+    }
+
+    fn team_command(&mut self, rest: &str) -> Result<()> {
+        let (first, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let tail = tail.trim();
+        match first {
+            "" => {
+                let teams = templates::all();
+                let list: Vec<String> = teams
+                    .iter()
+                    .map(|e| format!("{} ({}): {}", e.name, e.team.members.len(), e.team.description))
+                    .collect();
+                self.info(format!("/team <name> adds one:\n{}", list.join("\n")));
+            }
+            "save" => self.save_team(tail)?,
+            "design" => self.design_team(tail)?,
+            "remove" => self.remove_team(tail)?,
+            "delete" => {
+                templates::remove(tail)?;
+                self.info(format!("deleted the saved team '{tail}'; members already added stay"));
+            }
+            name => {
+                let plan = match tail {
+                    "" => match templates::find(name)?.has_models() {
+                        true => Models::Saved,
+                        false => Models::Mixed,
+                    },
+                    "mixed" => Models::Mixed,
+                    "all" => Models::Default,
+                    "cheap" => Models::Cheap,
+                    _ => bail!("usage: /team <name> [mixed|all|cheap]"),
+                };
+                self.add_team(name, plan)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The smaller model, where the default connection offers one.
+    fn cheap_model(&self) -> String {
+        let default = &self.room.settings;
+        let listed = self.room.providers.get(&default.default_provider).is_some_and(|p| p.models.iter().any(|m| m == "haiku"));
+        if listed { "haiku".to_string() } else { default.default_model.clone() }
+    }
+
+    pub fn describe_models(&self, plan: Models) -> String {
+        let (main, cheap) = (&self.room.settings.default_model, self.cheap_model());
+        match plan {
+            Models::Saved => "as saved".to_string(),
+            Models::Mixed if *main != cheap => format!("lead on {main}, the rest on {cheap}"),
+            Models::Mixed | Models::Default => format!("all on {main}"),
+            Models::Cheap => format!("all on {cheap}"),
+        }
+    }
+
+    pub fn seat_model(&self, seat: &Seat, plan: Models) -> String {
+        let main = self.room.settings.default_model.clone();
+        match plan {
+            Models::Saved => seat.model.clone().unwrap_or(main),
+            Models::Mixed if !seat.lead => self.cheap_model(),
+            Models::Mixed | Models::Default => main,
+            Models::Cheap => self.cheap_model(),
+        }
+    }
+
+    /// Add a team's members. Names already in the room are left as they are.
+    pub fn add_team(&mut self, name: &str, plan: Models) -> Result<()> {
+        let team = templates::find(name)?;
+        let joining = self.joining();
+        let (seats, taken): (Vec<&Seat>, Vec<&Seat>) = team.members.iter().partition(|s| {
+            !self.members.contains_key(&s.name)
+                && !joining.contains(&s.name)
+                && !self.guests.iter().any(|g| g.name == s.name)
+                && !self.room.agent_dir(&s.name).join("agent.md").exists()
+        });
+        if seats.is_empty() {
+            bail!("everyone in '{name}' is already here");
+        }
+        // Work every member out first, so a problem leaves no half team.
+        let mut ready = Vec::new();
+        for seat in &seats {
+            let saved = seat.provider.as_ref().filter(|p| plan == Models::Saved && self.room.providers.contains_key(*p));
+            let provider = saved.unwrap_or(&self.room.settings.default_provider).clone();
+            let local = self.room.provider(&provider)?.local;
+            let model = (!local || saved.is_some()).then(|| self.seat_model(seat, plan));
+            let mut member = self.pick(&provider, model.as_deref())?;
+            // Local models start without tools; many handle tool calls badly.
+            if !local {
+                let defined = |t: &String| !t.contains(':') || self.room.extras.iter().any(|(n, e)| e.id(n) == *t);
+                member.tools = seat.tool_list().into_iter().filter(defined).collect();
+            }
+            ready.push(member);
+        }
+        for (seat, member) in seats.iter().zip(ready) {
+            let dir = self.room.prepare_agent_dir(&seat.name)?;
+            let role = seat.role.replace('\n', " ");
+            std::fs::write(dir.join("agent.md"), format!("DESCRIPTION: {role}\n\n{}\n", seat.persona.trim()))?;
+            self.room.save_member(&seat.name, &member)?;
+            self.members.insert(seat.name.clone(), member);
+        }
+        if !self.members.contains_key(&self.room.settings.chair)
+            && let Some(lead) = seats.iter().find(|s| s.lead)
+        {
+            self.room.set_chair(&lead.name)?;
+        }
+        let names: Vec<&str> = seats.iter().map(|s| s.name.as_str()).collect();
+        let mut text = format!("team '{name}' joined: {}", names.join(", "));
+        if !taken.is_empty() {
+            let skipped: Vec<&str> = taken.iter().map(|s| s.name.as_str()).collect();
+            text.push_str(&format!("\nalready here, left alone: {}", skipped.join(", ")));
+        }
+        if !self.room.settings.chair.is_empty() {
+            text.push_str(&format!("\n{} plans the work and sums up", self.room.settings.chair));
+        }
+        let builds = seats.iter().any(|s| s.access.iter().any(|a| a == "edit"));
+        if builds && self.room.workspace().is_none() {
+            text.push_str("\nset a work folder (Ctrl-O) so they can build");
+        }
+        self.info(text);
+        Ok(())
+    }
+
+    /// The members of this room that a team names; `all` means everyone.
+    pub fn team_members(&self, name: &str) -> Result<Vec<String>> {
+        let here = self.members.keys().cloned().chain(self.joining());
+        if name == "all" {
+            return Ok(here.collect());
+        }
+        let team = templates::find(name)?;
+        Ok(here.filter(|m| team.members.iter().any(|s| s.name == *m)).collect())
+    }
+
+    pub fn remove_team(&mut self, name: &str) -> Result<()> {
+        if name.is_empty() {
+            bail!("usage: /team remove <team> (or: /team remove all)");
+        }
+        let members = self.team_members(name)?;
+        if members.is_empty() {
+            bail!("nobody from '{name}' is here");
+        }
+        for member in &members {
+            self.remove(member)?;
+        }
+        Ok(())
+    }
+
+    /// Keep the current members as a team you can add elsewhere.
+    pub fn save_team(&mut self, name: &str) -> Result<()> {
+        if name.is_empty() {
+            bail!("usage: /team save <name>");
+        }
+        let seats = self.members.iter().map(|(member_name, m)| {
+            let (role, persona) = read_persona(&self.room.agent_dir(member_name))?;
+            Ok(Seat {
+                name: member_name.clone(),
+                role,
+                persona,
+                access: templates::access_of(&m.tools),
+                lead: *member_name == self.room.settings.chair,
+                // Skipping permissions is never saved: a team must not grant it.
+                tools: m.tools.iter().filter(|t| t.contains(':')).cloned().collect(),
+                provider: Some(m.provider.clone()),
+                model: Some(m.model.clone()),
+            })
+        });
+        let members = seats.collect::<Result<Vec<_>>>()?;
+        let team = Template { description: format!("saved from a room, {} members", members.len()), members };
+        let path = templates::save(name, &team)?;
+        self.info(format!("saved as team '{name}': {}", path.display()));
+        Ok(())
+    }
+
+    pub fn design_team(&mut self, wanted: &str) -> Result<()> {
+        if wanted.is_empty() {
+            bail!("say what team you want: /team design <description>");
+        }
+        if self.is_running(DESIGNER) || self.is_waiting(DESIGNER) {
+            bail!("a team is already being designed");
+        }
+        self.check_budget()?;
+        let mut member = self.pick(&self.room.settings.default_provider, None)?;
+        member.tools = vec![];
+        self.info("designing a team; it will be offered for you to look over");
+        let mode = Mode::Design { member, wanted: wanted.to_string() };
+        self.queue.push_back(Job { agent: DESIGNER.into(), mode, until: 0 });
+        Ok(())
+    }
+
+    fn finish_design(&mut self, out: Outcome) {
+        let result = (|| -> Result<(String, Template)> {
+            if let Some(e) = out.error {
+                bail!(e);
+            }
+            let (name, team) = templates::from_design(&out.text)?;
+            templates::save(&name, &team)?;
+            Ok((name, team))
+        })();
+        match result {
+            Ok((name, team)) => {
+                let cost = out.total_cost_usd.map_or(String::new(), |c| format!(" (cost ${c:.3})"));
+                self.info(format!("team '{name}' designed, {} members{cost}. Not added yet: /team", team.members.len()));
+                self.new_team = Some(name);
+            }
+            Err(e) => self.info(format!("could not design a team: {e:#}")),
+        }
     }
 
     /// Add or change one of your tools. Members keep it under a new name.
@@ -1261,6 +1486,9 @@ impl Engine {
             Mode::Create { member, brief } => {
                 (member.clone(), Default::default(), true, creation_prompt(&name, brief))
             }
+            Mode::Design { member, wanted } => {
+                (member.clone(), Default::default(), true, templates::design_prompt(wanted))
+            }
             mode => {
                 let member = self.members.get(&name).context("member is gone")?.clone();
                 let state = self.room.state(&name);
@@ -1284,7 +1512,11 @@ impl Engine {
         let planning = matches!(job.mode, Mode::Plan { .. });
         let talking = talk_only(&job.mode);
         let provider = self.room.provider(&member.provider)?.clone();
-        let dir = self.room.agent_dir(&name);
+        let dir = match job.mode {
+            Mode::Design { .. } => self.room.root.join("state").join("design"),
+            _ => self.room.agent_dir(&name),
+        };
+        std::fs::create_dir_all(&dir)?;
         if !ephemeral {
             let (description, body) = read_persona(&dir)?;
             let full = format!("{body}\n\n{}", protocol(&name));
@@ -1370,6 +1602,9 @@ impl Engine {
         self.log(&name, format!("— {how} after {took}, {} actions", run.live.actions));
         if let Mode::Create { member, brief } = run.mode {
             return self.finish_create(name, member, brief, out);
+        }
+        if matches!(run.mode, Mode::Design { .. }) {
+            return self.finish_design(out);
         }
         let mut state = self.room.state(&name);
         self.charge(&name, &mut state, &out.session, out.total_cost_usd);

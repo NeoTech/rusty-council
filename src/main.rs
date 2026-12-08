@@ -8,6 +8,8 @@ mod os;
 mod providers;
 mod settings;
 mod suggest;
+mod teams;
+mod templates;
 mod tui;
 mod update;
 

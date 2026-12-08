@@ -1,11 +1,12 @@
 //! What the popup above the input offers: commands, then what each one expects.
 
 /// Commands in menu order: Enter on a bare `/` takes the first, so it is a harmless one.
-pub const COMMANDS: [(&str, &str); 20] = [
+pub const COMMANDS: [(&str, &str); 21] = [
     ("/discuss", "talk first, no changes"),
     ("/solve", "work on it until agreed"),
     ("/synth", "one member sums up"),
     ("/new", "add a member"),
+    ("/team", "add a ready-made team"),
     ("/edit", "change a member"),
     ("/show", "read a member's definition"),
     ("/remove", "remove a member"),
@@ -50,6 +51,8 @@ pub struct Known {
     pub members: Vec<(String, String, String)>,
     /// Name and its listed models.
     pub connections: Vec<(String, Vec<String>)>,
+    /// Team name and what it is for.
+    pub teams: Vec<(String, String)>,
     pub guests: Vec<String>,
     /// Your own tools: entry and what it is.
     pub extras: Vec<(String, String)>,
@@ -205,6 +208,23 @@ pub fn menu(input: &str, known: &Known) -> Option<Menu> {
             let options = options.map(|(v, d)| (v.to_string(), d.to_string())).to_vec();
             pick("Enter lists guests · or choose", options, false)
         }
+        ("/team", 0) => {
+            let own = [
+                ("save", "keep these members as a team"),
+                ("design", "describe one to be made"),
+                ("remove", "take a team out of this room"),
+                ("delete", "delete a team you saved"),
+            ];
+            let own = own.map(|(v, d)| (v.to_string(), d.to_string()));
+            pick("Enter: browse teams · or choose", known.teams.iter().cloned().chain(own).collect(), false)
+        }
+        ("/team", 1) if rest.starts_with("save") => make("a name for the team", vec![], word, false),
+        ("/team", 1) if rest.starts_with("remove") => {
+            let everyone = std::iter::once(("all".to_string(), "every member".to_string()));
+            pick("whose members leave", everyone.chain(known.teams.iter().cloned()).collect(), true)
+        }
+        ("/team", 1) if rest.starts_with("delete") => pick("which saved team", known.teams.clone(), true),
+        ("/team", _) if rest.starts_with("design") => make("who should be in it, and what for", vec![], word, false),
         ("/invite", 0) => make("a name for the guest, then Enter", vec![], word, false),
         ("/synth", 0) => pick("Enter, or choose who sums up", at_names(), false),
         ("/discuss", _) => text("type the topic · @name first picks who"),
@@ -228,6 +248,7 @@ mod tests {
             ],
             connections: vec![("anthropic".into(), vec!["sonnet".into()])],
             guests: vec![],
+            teams: vec![],
             extras: vec![("cli:wr".into(), "command `wr`".into())],
         }
     }

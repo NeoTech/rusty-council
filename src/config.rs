@@ -177,6 +177,21 @@ impl Room {
         Ok(room)
     }
 
+    /// Name who plans and sums up, keeping the rest of council.toml as it is.
+    pub fn set_chair(&mut self, name: &str) -> Result<()> {
+        let path = self.root.join("council.toml");
+        let text = fs::read_to_string(&path)?;
+        let line = format!("chair = \"{name}\"");
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        match lines.iter_mut().find(|l| l.trim_start().starts_with("chair")) {
+            Some(found) => *found = line,
+            None => lines.insert(0, line),
+        }
+        fs::write(&path, lines.join("\n") + "\n")?;
+        self.settings.chair = name.to_string();
+        Ok(())
+    }
+
     pub fn save_connections(&self) -> Result<()> {
         let file = ConnectionsFile { connections: self.providers.clone() };
         let path = connections_path()?;

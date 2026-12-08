@@ -54,6 +54,7 @@ const CHECKS: [(&str, &str, &[&str]); 7] = [
     (SKIP, "skip ALL permission checks", &[]),
 ];
 const SKIP: &str = "skip";
+const CONFIRM_DELETE: &str = "Ctrl-D again to delete this member (its files move to room/removed/)";
 /// What a new member on a hosted model starts with.
 const DEFAULT_CHECKS: [&str; 3] = ["read", "agent", "skill"];
 
@@ -493,6 +494,23 @@ impl Form {
 
     pub fn key(&mut self, key: KeyEvent, engine: &mut Engine) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('d') && let Purpose::Edit(name) = &self.purpose {
+            // Asked twice, like Del in the member list.
+            if self.notice != CONFIRM_DELETE {
+                self.notice = CONFIRM_DELETE.to_string();
+                return Action::Stay;
+            }
+            return match engine.remove(name) {
+                Ok(()) => Action::Close,
+                Err(e) => {
+                    self.error = format!("{e:#}");
+                    Action::Stay
+                }
+            };
+        }
+        if self.notice == CONFIRM_DELETE {
+            self.notice.clear();
+        }
         if ctrl && key.code == KeyCode::Char('t') && matches!(self.purpose, Purpose::Tool(_)) {
             let extra = self.extra();
             (self.notice, self.error) = match extra.validate() {
@@ -661,7 +679,7 @@ impl Form {
             lines.push(Line::styled(format!(" {piece}"), Style::new().fg(Color::Red)));
         }
         let keys = match self.purpose {
-            Purpose::Edit(_) => " ↑↓ · ←→ choose · Space tick · ^E definition · Enter save · Esc",
+            Purpose::Edit(_) => " ↑↓ · ←→ · Space · ^E definition · ^D delete · Enter save · Esc",
             Purpose::New => " ↑↓ field · ←→ choose · Space tick · Enter create · Esc",
             Purpose::Folder => " Enter save · Ctrl-U clear · Esc cancel",
             Purpose::Access => " ↑↓ field · ←→ choose · Enter save · Esc cancel",

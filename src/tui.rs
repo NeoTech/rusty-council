@@ -4,6 +4,7 @@ use crate::engine::{Engine, EntryKind, HUMAN, clock};
 use crate::form::{Action, Form};
 use crate::settings::{Choice, Panel};
 use crate::suggest;
+use crate::teams::{self, Picker};
 use anyhow::Result;
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
@@ -27,6 +28,7 @@ struct Ui {
     form: Option<Form>,
     /// The connections screen; a form may be open on top of it.
     panel: Option<Panel>,
+    teams: Option<Picker>,
     /// Row of the popup picked with the arrows.
     menu: Option<usize>,
     /// Input at which Esc closed the popup.
@@ -58,6 +60,11 @@ fn event_loop(terminal: &mut DefaultTerminal, engine: &mut Engine) -> Result<()>
             return Ok(());
         }
         dirty |= engine.poll();
+        // Offer a designed team, but not on top of something else.
+        if ui.form.is_none() && ui.panel.is_none() && ui.input.is_empty() && let Some(name) = engine.new_team.take() {
+            ui.teams = Some(Picker::new(Some(&name)));
+            dirty = true;
+        }
         if let Some((name, link)) = engine.new_invite.take() {
             ui.invite = Some((name, link, String::new()));
             dirty = true;
@@ -144,6 +151,20 @@ fn event_loop(terminal: &mut DefaultTerminal, engine: &mut Engine) -> Result<()>
                     }
                     continue;
                 }
+                if let Some(picker) = &mut ui.teams {
+                    if ctrl && key.code == KeyCode::Char('c') {
+                        return Ok(());
+                    }
+                    match picker.key(key, engine) {
+                        teams::Choice::Stay => {}
+                        teams::Choice::Close => ui.teams = None,
+                        teams::Choice::Design => {
+                            ui.teams = None;
+                            set_input(&mut ui, "/team design ");
+                        }
+                    }
+                    continue;
+                }
                 if let Some(panel) = &mut ui.panel {
                     if ctrl && key.code == KeyCode::Char('c') {
                         return Ok(());
@@ -211,6 +232,10 @@ fn event_loop(terminal: &mut DefaultTerminal, engine: &mut Engine) -> Result<()>
                         ui.form = match ui.selected.as_deref() {
                             Some(ADD) => Some(Form::new_member(engine)),
                             Some(FOLDER) => Some(Form::folder(engine)),
+                            Some(TEAM) => {
+                                ui.teams = Some(Picker::new(None));
+                                None
+                            }
                             Some(name) => Form::edit_member(engine, name),
                             None => None,
                         };
@@ -262,6 +287,7 @@ fn event_loop(terminal: &mut DefaultTerminal, engine: &mut Engine) -> Result<()>
                         match line.trim() {
                             "/quit" | "/exit" | "/q" | "quit" | "exit" | "q" | ":q" => return Ok(()),
                             "/new" => ui.form = Some(Form::new_member(engine)),
+                            "/team" => ui.teams = Some(Picker::new(None)),
                             "/work" => ui.form = Some(Form::folder(engine)),
                             "/connections" | "/settings" => ui.panel = Some(Panel::new(engine)),
                             "/rewind" => open_rewind(&mut ui, engine),
@@ -283,12 +309,13 @@ fn event_loop(terminal: &mut DefaultTerminal, engine: &mut Engine) -> Result<()>
 }
 
 const ADD: &str = "+new";
+const TEAM: &str = "+team";
 const FOLDER: &str = "+folder";
 const SETTINGS: &str = "+settings";
 
 /// The left panel: members, those still joining, then the actions.
 fn roster(engine: &Engine) -> Vec<String> {
-    let actions = [ADD, FOLDER, SETTINGS].map(String::from);
+    let actions = [ADD, TEAM, FOLDER, SETTINGS].map(String::from);
     engine.members.keys().cloned().chain(engine.joining()).chain(actions).collect()
 }
 
@@ -445,7 +472,10 @@ fn popup(ui: &Ui, engine: &Engine) -> Option<suggest::Menu> {
         .members
         .iter()
         .map(|(name, m)| (name.clone(), format!("{}/{}", m.provider, m.model), m.tools.join(",")));
+    // Only read the team files when they are being typed about.
+    let teams = if input.starts_with("/team ") { crate::templates::all() } else { vec![] };
     let known = suggest::Known {
+        teams: teams.into_iter().map(|e| (e.name, e.team.description)).collect(),
         members: members.collect(),
         connections: engine.room.providers.iter().map(|(n, p)| (n.clone(), p.models.clone())).collect(),
         guests: engine.guests.iter().map(|g| g.name.clone()).collect(),
@@ -670,6 +700,10 @@ fn draw(f: &mut Frame, engine: &Engine, ui: &mut Ui) {
             list.push(Line::from(Span::styled("+ new member", mark(Style::new()))));
             continue;
         }
+        if name == TEAM {
+            list.push(Line::from(Span::styled("⚑ add a team", mark(Style::new()))));
+            continue;
+        }
         if name == SETTINGS {
             list.push(Line::from(Span::styled("⚙ settings", mark(Style::new()))));
             continue;
@@ -752,6 +786,9 @@ fn draw(f: &mut Frame, engine: &Engine, ui: &mut Ui) {
     let x = input.x + 3 + ui.input[start..ui.cursor].iter().map(width).sum::<usize>() as u16;
     f.set_cursor_position(Position::new(x, input.y + 1));
     command_menu(f, ui, engine, input);
+    if let Some(picker) = &ui.teams {
+        picker.draw(f, f.area(), engine);
+    }
     if let Some((name, link, note)) = &ui.invite {
         draw_invite(f, name, link, note, engine.public_invites());
     }
