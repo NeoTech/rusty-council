@@ -1,9 +1,10 @@
-//! Pop-up forms: members, work folder, connections.
+//! Pop-up forms: members, work folder, connections, tools, panels.
 
 use crate::config::{Kind, Member, Provider};
 use crate::engine::Engine;
 use crate::extras::{self, Extra};
 use crate::guests::{self, Access, Mode as Way};
+use crate::panels::ACCESS;
 use crate::providers;
 use anyhow::{Context, Result, bail};
 use ratatui::Frame;
@@ -32,6 +33,7 @@ const PROFILE: &str = "Profile";
 const COMMAND: &str = "Command";
 const VARS: &str = "Env vars";
 const NOTE: &str = "Note";
+const COUNCIL: &str = "Council";
 const CLI_TOOL: &str = "command-line tool";
 const MCP_PROGRAM: &str = "MCP server, a local program";
 const MCP_URL: &str = "MCP server at a URL";
@@ -69,6 +71,8 @@ enum Purpose {
     Access,
     /// A command-line tool or MCP server; None while adding one.
     Tool(Option<String>),
+    /// A program shown beside the chat; None while adding one.
+    Panel(Option<String>),
 }
 
 const LOCAL_SERVER: &str = "local server, no key";
@@ -344,6 +348,40 @@ impl Form {
         })
     }
 
+    /// Add a panel (`None`), or edit one.
+    pub fn panel(engine: &Engine, name: Option<&str>) -> Form {
+        let existing = name.and_then(|n| engine.room.panels.panels.get(n));
+        let get = |f: fn(&crate::panels::Def) -> &str| existing.map_or("", f);
+        Form {
+            purpose: Purpose::Panel(name.map(String::from)),
+            fields: vec![
+                text(NAME, name.unwrap_or("")),
+                text(COMMAND, get(|p| &p.command)),
+                text(NOTE, get(|p| &p.note)),
+                Field {
+                    label: COUNCIL,
+                    value: ACCESS.iter().find(|(_, a)| *a == existing.map_or(Default::default(), |p| p.council)).map_or("", |a| a.0).into(),
+                    choices: ACCESS.iter().map(|(label, _)| label.to_string()).collect(),
+                    typed: false,
+                    check: None,
+                    grant: None,
+                },
+            ],
+            focus: 0,
+            offers: vec![],
+            unavailable: vec![],
+            custom_tools: vec![],
+            error: String::new(),
+            notice: String::new(),
+            hidden: vec![],
+        }
+    }
+
+    fn panel_def(&self) -> crate::panels::Def {
+        let council = ACCESS.iter().find(|(label, _)| *label == self.get(COUNCIL)).map_or(Default::default(), |a| a.1);
+        crate::panels::Def { command: self.get(COMMAND).into(), note: self.get(NOTE).into(), council, ..Default::default() }
+    }
+
     pub fn folder(engine: &Engine) -> Form {
         let current = engine.room.workspace().map(|p| p.display().to_string()).unwrap_or_default();
         Form {
@@ -478,6 +516,7 @@ impl Form {
             Purpose::Folder => engine.set_workspace(self.get(FOLDER)),
             Purpose::Access => engine.save_access(&self.access_settings()?),
             Purpose::Tool(old) => engine.save_extra(old.as_deref(), &self.get(NAME).to_lowercase(), self.extra()),
+            Purpose::Panel(old) => engine.save_panel(old.as_deref(), &self.get(NAME).to_lowercase(), self.panel_def()),
             Purpose::Connection(old) => {
                 let connection = self.provider(engine)?;
                 engine.save_connection(old.as_deref(), &self.get(NAME).to_lowercase(), connection)
@@ -515,6 +554,14 @@ impl Form {
             let extra = self.extra();
             (self.notice, self.error) = match extra.validate() {
                 Ok(()) => (extra.status(), String::new()),
+                Err(e) => (String::new(), e.to_string()),
+            };
+            return Action::Stay;
+        }
+        if ctrl && key.code == KeyCode::Char('t') && matches!(self.purpose, Purpose::Panel(_)) {
+            let panel = self.panel_def();
+            (self.notice, self.error) = match panel.validate() {
+                Ok(()) => (panel.status(), String::new()),
                 Err(e) => (String::new(), e.to_string()),
             };
             return Action::Stay;
@@ -656,6 +703,10 @@ impl Form {
                 MCP_PROGRAM => "Command that starts the server, e.g. npx -y @some/mcp-server. Env vars: NAMES of variables it needs.",
                 _ => "Env vars: NAME of the variable holding the token, if the server needs one.",
             },
+            Purpose::Panel(_) if self.get(COUNCIL) == ACCESS[0].0 && crate::panels::runs_anything(self.get(COMMAND)) => {
+                "Warning: with this program, a member that types can run anything as you, whatever its own access. Consider see only."
+            }
+            Purpose::Panel(_) => "Any terminal program; it runs with your rights, in the work folder if set. Note: what it shows. Council: members that type can do whatever the program can.",
             _ if self.ticked(SKIP) => "Warning: no permission checks at all. It can do anything you can.",
             _ if self.ticked("run") => "Warning: running commands means it can change anything you can.",
             _ if self.tools().iter().any(|t| t.contains(':')) => {
@@ -685,6 +736,7 @@ impl Form {
             Purpose::Access => " ↑↓ field · ←→ choose · Enter save · Esc cancel",
             Purpose::Tool(_) => " ↑↓ field · ←→ type · Ctrl-T test · Enter save · Esc",
             Purpose::Connection(_) => " ↑↓ field · ←→ type · Ctrl-T test · Enter save · Esc",
+            Purpose::Panel(_) => " ↑↓ field · ←→ choose · Ctrl-T test · Enter save · Esc",
         };
         lines.push(Line::styled(keys, dim));
         let title = match &self.purpose {
@@ -695,6 +747,8 @@ impl Form {
             Purpose::Tool(None) => " New tool ".to_string(),
             Purpose::Tool(Some(name)) => format!(" Tool {name} "),
             Purpose::Connection(None) => " New connection ".to_string(),
+            Purpose::Panel(None) => " New panel ".to_string(),
+            Purpose::Panel(Some(name)) => format!(" Panel {name} "),
             Purpose::Connection(Some(name)) => format!(" Connection {name} "),
         };
         let height = (lines.len() as u16 + 2).min(screen.height);

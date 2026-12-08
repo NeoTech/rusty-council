@@ -12,7 +12,7 @@ State on 2026-12-07: a side project, parked in working order. `README.md` is the
 
 ```sh
 cargo build --release     # binary: target/release/council
-cargo test                # 11 unit tests
+cargo test                # 20 unit tests
 cargo clippy              # was clean
 council [--dir ROOM] [--skip-permissions] [WORKFOLDER]
 council run "LINE" ...    # headless: feeds input lines, prints replies
@@ -38,14 +38,17 @@ To release: bump `version` in `Cargo.toml`, commit, push a tag `vX.Y.Z`. `releas
 | `src/os.rs` | everything that differs between Linux, macOS and Windows |
 | `src/update.rs` | `council update` |
 | `src/suggest.rs` | the command and argument popup above the input |
+| `src/panels.rs` | panel definitions and the `/panel` list |
+| `src/pane.rs` | a program on a pseudo-terminal beside the chat: input, query replies, cleanup |
+| `src/hub.rs` | the local MCP server giving members the panel tools; the rights are checked in `tui.rs` |
 
-User-level config is in `~/.config/council/` (`connections.toml`, `tools.toml`, `guests.toml`, `teams/`). Room data is in `./room/`.
+User-level config is in `~/.config/council/` (`connections.toml`, `tools.toml`, `panels.toml`, `guests.toml`, `teams/`). Room data is in `./room/`.
 
 ## Rules to keep
 
 These are deliberate. Changing one is a decision for the owner, not a cleanup.
 
-- Anything that can redirect traffic or run a program (connections, tools, guest access) lives in user config, never in a room, so a cloned project cannot add it.
+- Anything that can redirect traffic or run a program (connections, tools, panels, guest access) lives in user config, never in a room, so a cloned project cannot add it.
 - A `base_url` connection always gets a token and its own `CLAUDE_CONFIG_DIR`. Without a token, `claude` sends the claude.ai login to that URL.
 - Only the **names** of environment variables are stored, never keys.
 - Agents cannot edit their own definition or permissions, the shared skills, the room, or the work folder's `.git` / `.claude`. A member that can run commands can get around this; say so in the UI rather than imply a sandbox.
@@ -53,6 +56,7 @@ These are deliberate. Changing one is a decision for the owner, not a cleanup.
 - Guest text is untrusted. It does not reach members that can act, and wakes nobody, unless the human types `/guests allow`.
 - Quitting, a closed terminal or a signal must kill the whole process tree, including commands the agents started and tunnel programs.
 - Members stay reachable while long work runs in the background.
+- Members can read and type into open panels by default (the owner's choice); each panel can be set to see only or off. Look-only turns and members shown guest text cannot type, and nobody types while the human's typing is in the panel.
 
 ## How far it is verified
 
@@ -66,6 +70,7 @@ Tested live against `claude` 2.1.337 (2.1.339 was installed when parked): conver
 - The guest browser page has never run in a real browser.
 - Invite links from a second machine.
 - `--skip-permissions` was checked for the flags passed, not by letting an unrestricted agent loose.
+- Panels on Windows (ConPTY) and macOS: only run on Linux, inside tmux.
 
 ## Testing without spending money
 

@@ -1,7 +1,7 @@
 //! What the popup above the input offers: commands, then what each one expects.
 
 /// Commands in menu order: Enter on a bare `/` takes the first, so it is a harmless one.
-pub const COMMANDS: [(&str, &str); 21] = [
+pub const COMMANDS: [(&str, &str); 23] = [
     ("/discuss", "talk first, no changes"),
     ("/solve", "work on it until agreed"),
     ("/synth", "one member sums up"),
@@ -14,6 +14,8 @@ pub const COMMANDS: [(&str, &str); 21] = [
     ("/tools", "what a member may do"),
     ("/models", "list a connection's models"),
     ("/work", "set the work folder"),
+    ("/panel", "a program beside the chat"),
+    ("/look", "send the panel's screen to the council"),
     ("/settings", "model connections and guest access"),
     ("/invite", "link for an outside guest"),
     ("/guests", "who is in; allow or block"),
@@ -28,7 +30,7 @@ pub const COMMANDS: [(&str, &str); 21] = [
 /// Useless without more: Enter in the menu only fills these in.
 const NEEDS_TEXT: [&str; 7] = ["/edit", "/show", "/remove", "/model", "/tools", "/models", "/revoke"];
 /// Enter fills these in unless the whole name was typed.
-const TAKES_TEXT: [&str; 3] = ["/discuss", "/solve", "/invite"];
+const TAKES_TEXT: [&str; 4] = ["/discuss", "/solve", "/invite", "/look"];
 
 const TOOLS: [(&str, &str); 11] = [
     ("Read", "read files"),
@@ -54,6 +56,8 @@ pub struct Known {
     /// Team name and what it is for.
     pub teams: Vec<(String, String)>,
     pub guests: Vec<String>,
+    /// Panel name and its command.
+    pub panels: Vec<(String, String)>,
     /// Your own tools: entry and what it is.
     pub extras: Vec<(String, String)>,
 }
@@ -226,6 +230,8 @@ pub fn menu(input: &str, known: &Known) -> Option<Menu> {
         ("/team", 1) if rest.starts_with("delete") => pick("which saved team", known.teams.clone(), true),
         ("/team", _) if rest.starts_with("design") => make("who should be in it, and what for", vec![], word, false),
         ("/invite", 0) => make("a name for the guest, then Enter", vec![], word, false),
+        ("/panel", 0) => pick("Enter: list panels · or choose", known.panels.clone(), false),
+        ("/look", _) => text("what to ask about what the panel shows"),
         ("/synth", 0) => pick("Enter, or choose who sums up", at_names(), false),
         ("/discuss", _) => text("type the topic · @name first picks who"),
         ("/solve", _) => text("[rounds] what to solve · @name picks who"),
@@ -248,6 +254,7 @@ mod tests {
             ],
             connections: vec![("anthropic".into(), vec!["sonnet".into()])],
             guests: vec![],
+            panels: vec![],
             teams: vec![],
             extras: vec![("cli:wr".into(), "command `wr`".into())],
         }

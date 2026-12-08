@@ -1,4 +1,4 @@
-//! The settings screen: model connections, your tools and guest access.
+//! The settings screen: model connections, your tools, panels and guest access.
 
 use crate::engine::Engine;
 use crate::guests::Access;
@@ -23,9 +23,14 @@ enum Item {
     Tool(String),
     AddTool,
     Guests,
+    Panel(String),
+    AddPanel,
+    PanelKey,
 }
 
-pub struct Panel {
+pub struct Screen {
+    panels: Vec<Row>,
+    panel_key: String,
     connections: Vec<Row>,
     tools: Vec<Row>,
     selected: usize,
@@ -42,11 +47,15 @@ pub enum Choice {
     /// Likewise for a command-line tool or MCP server.
     OpenTool(Option<String>),
     GuestAccess,
+    /// Likewise for a panel.
+    OpenPanel(Option<String>),
 }
 
-impl Panel {
-    pub fn new(engine: &Engine) -> Panel {
-        let mut panel = Panel {
+impl Screen {
+    pub fn new(engine: &Engine) -> Screen {
+        let mut panel = Screen {
+            panels: vec![],
+            panel_key: String::new(),
             connections: vec![],
             tools: vec![],
             selected: 0,
@@ -76,6 +85,9 @@ impl Panel {
             .iter()
             .map(|(name, e)| Row { name: name.clone(), target: e.summary(), status: e.status() })
             .collect();
+        let panels = engine.room.panels.panels.iter();
+        self.panels = panels.map(|(name, p)| Row { name: name.clone(), target: p.command.clone(), status: p.status() }).collect();
+        self.panel_key = engine.room.panels.key_name();
         self.selected = self.selected.min(self.items().len() - 1);
         self.guests = Access::load().summary();
     }
@@ -84,7 +96,9 @@ impl Panel {
     fn items(&self) -> Vec<Item> {
         let connections = self.connections.iter().map(|r| Item::Connection(r.name.clone()));
         let tools = self.tools.iter().map(|r| Item::Tool(r.name.clone()));
-        connections.chain([Item::AddConnection]).chain(tools).chain([Item::AddTool, Item::Guests]).collect()
+        let panels = self.panels.iter().map(|r| Item::Panel(r.name.clone()));
+        let first = connections.chain([Item::AddConnection]).chain(tools).chain([Item::AddTool]);
+        first.chain(panels).chain([Item::AddPanel, Item::PanelKey, Item::Guests]).collect()
     }
 
     pub fn key(&mut self, key: KeyEvent, engine: &mut Engine) -> Choice {
@@ -105,12 +119,20 @@ impl Panel {
                     Item::Tool(name) => Choice::OpenTool(Some(name)),
                     Item::AddTool => Choice::OpenTool(None),
                     Item::Guests => Choice::GuestAccess,
+                    Item::Panel(name) => Choice::OpenPanel(Some(name)),
+                    Item::AddPanel => Choice::OpenPanel(None),
+                    Item::PanelKey => {
+                        self.next_key(engine, 1);
+                        Choice::Stay
+                    }
                 };
             }
+            KeyCode::Right if current == Item::PanelKey => self.next_key(engine, 1),
+            KeyCode::Left if current == Item::PanelKey => self.next_key(engine, crate::panels::KEYS.len() - 1),
             KeyCode::Char('n') => return Choice::Open(None),
             KeyCode::Char('t') => return Choice::OpenTool(None),
             KeyCode::Char('r') => self.refresh(engine),
-            KeyCode::Delete if matches!(current, Item::Connection(_) | Item::Tool(_)) => {
+            KeyCode::Delete if matches!(current, Item::Connection(_) | Item::Tool(_) | Item::Panel(_)) => {
                 if !self.confirm {
                     self.confirm = true;
                 } else {
@@ -118,6 +140,7 @@ impl Panel {
                     let done = match &current {
                         Item::Connection(name) => engine.remove_connection(name),
                         Item::Tool(name) => engine.remove_extra(name),
+                        Item::Panel(name) => engine.remove_panel(name),
                         _ => Ok(()),
                     };
                     self.error = done.err().map(|e| e.to_string()).unwrap_or_default();
@@ -127,6 +150,14 @@ impl Panel {
             _ => {}
         }
         Choice::Stay
+    }
+
+    fn next_key(&mut self, engine: &mut Engine, step: usize) {
+        let keys = crate::panels::KEYS;
+        let at = keys.iter().position(|k| *k == engine.room.panels.key).unwrap_or(0);
+        engine.room.panels.key = keys[(at + step) % keys.len()];
+        self.error = crate::panels::save(&engine.room.panels).err().map(|e| e.to_string()).unwrap_or_default();
+        self.panel_key = engine.room.panels.key_name();
     }
 
     pub fn draw(&self, f: &mut Frame, screen: Rect) {
@@ -171,11 +202,18 @@ impl Panel {
         }
         button(&mut lines, &mut focus, Item::AddTool, " + add a command-line tool or MCP server".into());
         lines.push(Line::default());
+        lines.push(Line::styled(" Panels (programs beside the chat, opened with /panel)", head));
+        for r in &self.panels {
+            row(&mut lines, &mut focus, Item::Panel(r.name.clone()), r);
+        }
+        button(&mut lines, &mut focus, Item::AddPanel, " + add a panel".into());
+        button(&mut lines, &mut focus, Item::PanelKey, format!(" Panel key      ‹ {} ›", self.panel_key));
+        lines.push(Line::default());
         button(&mut lines, &mut focus, Item::Guests, format!(" Guest access   {}", self.guests));
         lines.push(Line::default());
         if self.confirm {
             let name = match current {
-                Item::Connection(name) | Item::Tool(name) => name.as_str(),
+                Item::Connection(name) | Item::Tool(name) | Item::Panel(name) => name.as_str(),
                 _ => "",
             };
             lines.push(Line::styled(format!(" Del again to remove {name}"), Style::new().fg(Color::Red)));

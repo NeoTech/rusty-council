@@ -2,6 +2,7 @@
 
 use crate::config::{Kind, Provider};
 use crate::extras::{self, Extra};
+use crate::hub;
 use crate::os;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -16,6 +17,15 @@ use std::time::{Duration, Instant};
 /// Process groups of running turns, for the last-resort exit path.
 static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
+/// Have `kill_all` end this process group too.
+pub fn track(pid: u32) {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+}
+
+pub fn untrack(pid: u32) {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
+}
+
 pub fn kill_all() {
     let mut victims = Vec::new();
     for pid in LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -29,6 +39,8 @@ pub fn kill_all() {
 }
 
 pub struct Turn {
+    /// Address and token of the panel tools, while there are panels to share.
+    pub panel: Option<(String, String)>,
     /// Your own tools granted for this turn, by name.
     pub extras: Vec<(String, Extra)>,
     pub name: String,
@@ -141,12 +153,19 @@ fn command(t: &Turn, new_session: &str) -> Result<Command> {
             c.args(["--system-prompt-snapshot", "off"]);
             // `cli:x` and `mcp:x` are your own tools, not claude's.
             let builtin: Vec<String> = t.tools.iter().filter(|x| !x.contains(':')).cloned().collect();
-            let servers: serde_json::Map<String, Value> = t
+            let mut servers: serde_json::Map<String, Value> = t
                 .extras
                 .iter()
                 .filter(|(_, e)| e.kind == extras::Kind::Mcp)
                 .map(|(n, e)| Ok((n.clone(), e.mcp_server().with_context(|| format!("MCP server {n}"))?)))
                 .collect::<Result<_>>()?;
+            if let Some((url, token)) = &t.panel {
+                // claude fills the variable in, so the token is not on the command line.
+                let key = format!("Bearer ${{{}}}", hub::TOKEN_VAR);
+                let server = serde_json::json!({"type": "http", "url": url, "headers": {"Authorization": key}});
+                servers.insert(hub::NAME.to_string(), server);
+                c.env(hub::TOKEN_VAR, token);
+            }
             if !servers.is_empty() {
                 c.arg("--mcp-config").arg(serde_json::json!({"mcpServers": servers}).to_string());
             }
@@ -589,6 +608,7 @@ mod tests {
 
     fn turn(provider: &str) -> Turn {
         Turn {
+            panel: None,
             extras: vec![],
             name: "a".into(),
             provider: toml::from_str(provider).unwrap(),

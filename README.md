@@ -127,6 +127,51 @@ Under **Settings (Ctrl-S)**, "add a command-line tool or MCP server" (or `t`). T
 - A command-line grant is not a sandbox: many programs can start others. A member that may also edit files can use basic file commands (`mkdir`, `mv`, `rm`) in its folders.
 - Members with any of these do not read guest messages, and none are available during `/discuss`.
 
+## Panels
+
+A panel is any terminal program shown next to the chat: a dashboard, a news reader, `htop`, or something the council wrote for you.
+
+Open **▣ panels** in the left list, or type `/panel`. Choose `+ add a panel` and give it a name, a command and a note about what it shows.
+
+- On a wide window the panel sits to the right of the chat; otherwise in a row under it.
+- Typing goes to the panel when it opens, **including Esc and Ctrl-C**.
+- Press **Ctrl-G**, then one of these. A bar lists them.
+
+| Key | Does |
+| :- | :- |
+| ←→ or ↑↓ | resize |
+| `m` | move it: right of the chat, or under it |
+| `z` | zoom to the whole window and back |
+| Tab | switch typing between chat and panel |
+| `p` | the panel list |
+| `s` | send what it shows to the council |
+| `x` | close it |
+| Ctrl-G | send a real Ctrl-G to the program |
+
+Each panel remembers its place and size. Other panels keep running while hidden, until you close them or quit. The panel key can be changed under Settings (Ctrl-S), for example if your tmux uses Ctrl-G. Keys your tmux takes for itself never reach council or the panel.
+
+**Members can use it.** While a panel is open, Claude-based members (local models included) have two tools: one reads its screen, one types into it. Set **Council** in the panel's form to change that:
+
+| Council | Members can |
+| :- | :- |
+| see and type (default) | read it and press keys |
+| see only | read it |
+| off | nothing, unless you send it with `/look [question]` |
+
+- Whoever types can do whatever the program can. In a shell or an editor that means running anything as you, even for a member that may only read files. Use **see only** or **off** there, and for anything that spends money.
+- Models misread screens and miscount key presses. Members are told to move, check, then confirm, but nothing enforces it.
+- Nobody types while your typing is in the panel. Switch back to the chat (Ctrl-G Tab) to let them.
+- Planning and discussion turns can only look. So can a member that has been shown guest messages, until `/guests allow`.
+- What was typed shows in the member's activity, and the panel's title says who is typing.
+- A member looks during its own turn. A changing screen does not wake it.
+- What a member reads goes to its model provider. Check a panel holds no keys or account details, or set it to off.
+
+**Safety.** A panel runs with your rights, not a member's. It is defined in `~/.config/council/panels.toml`, so a cloned project cannot add one. But if it runs a script in the work folder, a member that can edit files can change what runs. Council asks before starting a panel there; it cannot notice a program that reloads changed code by itself.
+
+`/look [question]` also works: it attaches the current screen to your message, whatever the panel's setting, for any member.
+
+The program gets a text terminal: colour and block characters work, images and the mouse do not.
+
 ## Guests
 
 `/invite maria` opens a window with a link; `c` copies it, Esc returns to the chat. Whoever opens the link (an agent that can make web requests, or you with `curl`) gets instructions and a private key, and can read and post. They need no CLI.

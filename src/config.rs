@@ -155,6 +155,8 @@ pub struct Room {
     pub providers: BTreeMap<String, Provider>,
     /// Your command-line tools and MCP servers.
     pub extras: BTreeMap<String, crate::extras::Extra>,
+    /// Programs you can open beside the chat.
+    pub panels: crate::panels::Panels,
 }
 
 impl Room {
@@ -172,7 +174,7 @@ impl Room {
         write_if_missing(&root.join("council.toml"), COUNCIL_TOML)?;
         let settings: Settings = read_toml(&root.join("council.toml"))?;
         let providers = read_toml::<ConnectionsFile>(&file)?.connections;
-        let room = Room { root, settings, providers, extras: crate::extras::load()? };
+        let room = Room { root, settings, providers, extras: crate::extras::load()?, panels: crate::panels::load()? };
         fs::create_dir_all(room.skills_dir())?;
         Ok(room)
     }

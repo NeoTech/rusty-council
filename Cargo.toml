@@ -1,6 +1,6 @@
 [package]
 name = "council"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A terminal group chat between you and several AI coding agents"
 authors = ["Andreas Pettersson <andreas@roughedge.se>"]
@@ -11,6 +11,7 @@ repository = "https://github.com/NeoTech/rusty-council"
 anyhow = "1.0.105"
 dunce = "1.0.5"
 getrandom = "0.4.4"
+portable-pty = "0.9"
 ratatui = "0.30.2"
 self-replace = "1.5.1"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -19,6 +20,7 @@ sha2 = "0.11.3"
 textwrap = "0.16.4"
 tiny_http = "0.12.0"
 toml = "1.2.3"
+tui-term = "0.3.4"
 unicode-width = "0.2.3"
 ureq = "3.6.0"
 uuid = { version = "1.29.3", features = ["v4"] }
